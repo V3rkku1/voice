@@ -15,6 +15,7 @@ use update::Release;
 const ACCENT: Color32 = Color32::from_rgb(139, 92, 246);
 const LIVE: Color32 = Color32::from_rgb(34, 197, 94);
 const CABLE: &str = "CABLE Input";
+const GROUPS: [&str; 3] = ["Fun", "Bad mic", "Characters"];
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 struct Saved {
@@ -44,6 +45,7 @@ struct App {
     error: Arc<Mutex<String>>,
     auto_start: bool,
     update: Arc<Mutex<Update>>,
+    tab: &'static str,
 }
 
 fn device_name(d: &cpal::Device) -> String {
@@ -66,6 +68,7 @@ impl App {
             error: Default::default(),
             auto_start: saved.auto_start,
             update: Arc::new(Mutex::new(Update::Checking)),
+            tab: PRESETS.iter().find(|x| x.2 == saved.params).map_or(GROUPS[0], |x| x.0),
         };
         app.refresh(&saved.input, &saved.output);
 
@@ -219,7 +222,7 @@ impl eframe::App for App {
         }
         let upd = self.update.lock().unwrap().clone();
 
-        egui::CentralPanel::default().show(ui, |ui| {
+        egui::CentralPanel::default().show(ui, |ui| egui::ScrollArea::vertical().show(ui, |ui| {
             if let Update::Available(r) = &upd {
                 egui::Frame::new().fill(ACCENT).corner_radius(8).inner_margin(10).show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -312,9 +315,14 @@ impl eframe::App for App {
 
             let mut p = *self.params.lock().unwrap(); // edit a copy so the audio thread never waits on the UI
             card(ui, "VOICE", |ui| {
+                ui.horizontal(|ui| {
+                    for g in GROUPS {
+                        ui.selectable_value(&mut self.tab, g, RichText::new(g).strong());
+                    }
+                });
                 let w = (ui.available_width() - 3.0 * 8.0) / 4.0;
                 egui::Grid::new("presets").spacing([8.0, 8.0]).show(ui, |ui| {
-                    for (i, (name, preset)) in PRESETS.iter().enumerate() {
+                    for (i, (_, name, preset)) in PRESETS.iter().filter(|x| x.0 == self.tab).enumerate() {
                         let (emoji, label) = name.split_once(' ').unwrap();
                         let b = egui::Button::new(RichText::new(format!("{emoji}\n{label}")).size(14.0))
                             .selected(p == *preset)
@@ -335,6 +343,11 @@ impl eframe::App for App {
                     ui.add(egui::Slider::new(&mut p.drive, 0.0..=100.0).text("Distortion"));
                     ui.add(egui::Slider::new(&mut p.lowcut, 20.0..=1500.0).logarithmic(true).text("Low cut Hz"));
                     ui.add(egui::Slider::new(&mut p.highcut, 1000.0..=20000.0).logarithmic(true).text("High cut Hz"));
+                    ui.add(egui::Slider::new(&mut p.wobble, 0.0..=0.1).text("Wobble"));
+                    ui.add(egui::Slider::new(&mut p.hold, 1.0..=16.0).text("Low sample rate"));
+                    ui.add(egui::Slider::new(&mut p.bits, 0.0..=12.0).text("Bit crush (0 = off)"));
+                    ui.add(egui::Slider::new(&mut p.noise, 0.0..=0.05).text("Hiss"));
+                    ui.add(egui::Slider::new(&mut p.dropout, 0.0..=1.0).text("Dropouts"));
                 });
             });
             *self.params.lock().unwrap() = p;
@@ -353,7 +366,7 @@ impl eframe::App for App {
                 });
             });
             ui.small("Tip: use headphones so the speakers don't feed back into the mic.");
-        });
+        }));
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -369,7 +382,7 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([480.0, 640.0]).with_min_inner_size([420.0, 480.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([480.0, 660.0]).with_min_inner_size([420.0, 480.0]),
         ..Default::default()
     };
     let r = eframe::run_native("Voice Changer", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))));
