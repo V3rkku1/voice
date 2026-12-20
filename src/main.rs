@@ -1161,7 +1161,11 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     // The installer runs `voice.exe --install-cable` when the user ticks that box.
     if std::env::args().any(|a| a == "--install-cable") {
-        std::process::exit(if system::install_cable().is_ok() { 0 } else { 1 });
+        let r = system::install_cable();
+        if let Err(e) = &r {
+            eprintln!("{e}"); // seen only when the caller redirects stderr (CI)
+        }
+        std::process::exit(r.is_ok() as i32 ^ 1);
     }
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

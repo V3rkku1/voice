@@ -265,4 +265,30 @@ mod tests {
         let peak = out.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
         assert!((peak as i32 - 1000).abs() < 50, "click moved to {peak}");
     }
+
+    /// Real Windows audio: plays a 220 Hz tone into VB-Cable and records it back through the engine.
+    #[test]
+    #[ignore] // needs VB-Cable; CI installs it on Windows and runs this with --ignored
+    fn cable_loopback_records_what_was_played() {
+        let find = |list: Vec<String>, n: &str| list.into_iter().find(|d| d.contains(n)).unwrap_or_else(|| panic!("no {n} device"));
+        let (cable_in, cable_out) = (find(outputs(), "CABLE Input"), find(inputs(), "CABLE Output"));
+        let shared = Shared { p: Params::default(), preset: 0, mic: Mic::default(), volume: 0.0, bypass: true, monitor: 0.0, favs: [None; 9] };
+        let links = Links { shared: Arc::new(Mutex::new(shared)), level: Default::default(), stats: Default::default(), lab: Default::default(), error: Default::default() };
+        // volume 0: the engine's own output also goes to CABLE Input and must not feed back
+        let _engine = start(&cable_out, &cable_in, None, &links).unwrap();
+        let sr = links.lab.lock().unwrap().sr;
+        let tone = (0..sr * 2).map(|i| 0.3 * (std::f32::consts::TAU * 220.0 * i as f32 / sr as f32).sin()).collect();
+        let _play = play(&cable_in, tone, sr).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        links.lab.lock().unwrap().recording = true;
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let clip = std::mem::take(&mut links.lab.lock().unwrap().clip);
+        assert_eq!(*links.error.lock().unwrap(), "");
+        let rms = (clip.iter().map(|x| x * x).sum::<f32>() / clip.len() as f32).sqrt();
+        let ups = clip.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32;
+        let hz = ups * sr as f32 / clip.len() as f32;
+        println!("sr {sr}, recorded {} samples, rms {rms:.3}, {hz:.0} Hz", clip.len());
+        assert!(clip.len() > sr as usize / 2 && rms > 0.05, "cable delivered no sound");
+        assert!((hz - 220.0).abs() < 15.0, "tone came back at {hz} Hz");
+    }
 }
