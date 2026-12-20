@@ -20,6 +20,7 @@ Live voice changer for Windows, written in Rust.
 - One-click virtual cable install, "hear yourself" monitor, output volume, limiter.
 - Global hotkeys (work in games): **Ctrl+Alt+V** effect on/off, **Ctrl+Alt+← / →** previous/next voice, **Ctrl+Alt+1…9** your first 9 saved voices.
 - Remembers settings, can open with Windows, auto-updates from GitHub Releases.
+- Modern dark UI with hand-drawn icons and the Inter font (SIL Open Font License, `assets/OFL.txt`).
 
 ## Release a new version
 
