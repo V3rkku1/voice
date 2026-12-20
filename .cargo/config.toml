@@ -1,0 +1,3 @@
+# The exe must start without DirectML.dll (the auto-updater only replaces voice.exe); AI voices then use the CPU.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/DELAYLOAD:DirectML.dll", "-C", "link-arg=delayimp.lib"]

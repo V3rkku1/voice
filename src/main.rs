@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 // egui UI with painted icons (icons.rs). Skipped: tray icon, soundboard, AI voice models.
+mod ai;
 mod audio;
 mod dsp;
 mod health;
@@ -55,6 +56,8 @@ struct Saved {
     custom: Vec<(String, Params)>,
     setup_done: bool,
     base: Option<Params>,
+    ai_voice: String,
+    ai_key: f32,
 }
 
 impl Default for Saved {
@@ -74,6 +77,8 @@ impl Default for Saved {
             custom: vec![],
             setup_done: false,
             base: None,
+            ai_voice: String::new(),
+            ai_key: 0.0,
         }
     }
 }
@@ -97,6 +102,7 @@ enum Cable {
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Voices,
+    Ai,
     Tune,
     Mic,
     Lab,
@@ -135,6 +141,9 @@ struct App {
     autotune: Option<Instant>,
     autotune_msg: String,
     toast: Option<(String, Instant)>,
+    ai_voice: String, // running AI voice model, empty when off
+    ai_models: Vec<String>,
+    ai_dl: Arc<Mutex<String>>, // speech encoder download progress, empty when idle
 }
 
 /// Index of a saved device name, or 0 ("System default") if it's gone.
@@ -159,6 +168,7 @@ impl App {
             bypass: false,
             monitor: saved.monitor_vol,
             favs: [None; 9],
+            ai_key: saved.ai_key,
         }));
         let tab = PRESETS.iter().find(|x| x.2 == saved.params).map_or(GROUPS[0], |x| x.0).to_string();
         let mut app = Self {
@@ -168,6 +178,7 @@ impl App {
                 stats: Default::default(),
                 lab: Default::default(),
                 error: Default::default(),
+                ai: Default::default(),
             },
             inputs: vec![],
             outputs: vec![],
@@ -197,7 +208,13 @@ impl App {
             autotune: None,
             autotune_msg: String::new(),
             toast: None,
+            ai_voice: String::new(),
+            ai_models: ai::list(&ai::dir()),
+            ai_dl: Default::default(),
         };
+        if app.ai_models.contains(&saved.ai_voice) {
+            app.set_ai(Some(saved.ai_voice));
+        }
         app.refresh(&saved.input, &saved.output, &saved.monitor_dev);
         app.hotkeys = hotkeys(app.links.shared.clone(), cc.egui_ctx.clone());
 
@@ -265,6 +282,38 @@ impl App {
         if self.engine.is_some() {
             self.restart();
         }
+    }
+
+    /// Starts the named AI voice model, or stops the running one with None.
+    fn set_ai(&mut self, name: Option<String>) {
+        *self.links.ai.lock().unwrap() = name.as_ref().map(|n| ai::start(&ai::dir(), n));
+        self.ai_voice = name.unwrap_or_default();
+    }
+
+    /// Copies dropped .onnx files into the models folder.
+    fn add_ai_files(&mut self, files: &[std::path::PathBuf]) {
+        let dir = ai::dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let onnx: Vec<_> = files.iter().filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("onnx"))).collect();
+        let copied = onnx.iter().filter(|f| f.file_name().is_some_and(|n| std::fs::copy(f, dir.join(n)).is_ok())).count();
+        self.ai_models = ai::list(&dir);
+        self.page = Page::Ai;
+        self.say(if onnx.is_empty() { "Only .onnx voice models can be added".to_string() } else { format!("Added {copied} AI voice file(s)") });
+    }
+
+    /// Downloads the speech encoder RVC models need, with Windows' curl.exe.
+    fn download_encoder(&self, ctx: &egui::Context) {
+        let (state, ctx) = (self.ai_dl.clone(), ctx.clone());
+        *state.lock().unwrap() = "Downloading 380 MB… this takes a few minutes.".into();
+        std::thread::spawn(move || {
+            let dir = ai::dir();
+            let (file, part) = (dir.join(ai::ENCODERS[0]), dir.join("encoder.part"));
+            let ok = std::fs::create_dir_all(&dir).is_ok()
+                && system::hidden("curl").args(["-fsSL", "-o"]).arg(&part).arg(format!("{}{}", ai::ENCODER_URL, ai::ENCODERS[0])).status().is_ok_and(|s| s.success())
+                && std::fs::rename(&part, &file).is_ok();
+            *state.lock().unwrap() = if ok { String::new() } else { "Download failed. Check your internet and try again.".into() };
+            ctx.request_repaint();
+        });
     }
 
     fn ensure_live(&mut self) {
@@ -813,6 +862,7 @@ impl App {
         ui.spacing_mut().item_spacing.y = 2.0;
         for (page, icon, label) in [
             (Page::Voices, Icon::Logo, "Voices"),
+            (Page::Ai, Icon::Sparkle, "AI voices"),
             (Page::Tune, Icon::Sliders, "Fine tune"),
             (Page::Mic, Icon::Mic, "My mic"),
             (Page::Lab, Icon::Headphones, "Test & record"),
@@ -1022,6 +1072,62 @@ impl App {
         if let (Some(p), true) = (play, self.preview) {
             self.play_clip(Some(&p));
         }
+    }
+
+    fn ai_page(&mut self, ui: &mut egui::Ui, s: &mut Shared) {
+        page_title(ui, "AI voices", "Neural voice models (RVC). Runs on your graphics card when it can.");
+        ui.ctx().request_repaint_after(Duration::from_millis(500)); // status and download progress
+        let dir = ai::dir();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            card(ui, "", |ui| {
+                step(ui, 1, "Get the speech encoder (once)");
+                let dl = self.ai_dl.lock().unwrap().clone();
+                if !dl.is_empty() {
+                    note(ui, &dl);
+                } else if ai::ENCODERS.iter().any(|e| dir.join(e).exists()) {
+                    icon_label(ui, Icon::Check, "Speech encoder ready", LIVE);
+                } else if btn(ui, Some(Icon::Download), "Download speech encoder (380 MB)", Look::Primary(ACCENT)).clicked() {
+                    self.download_encoder(ui.ctx());
+                }
+                note(ui, "ContentVec from Hugging Face (GPL-3.0). Older v1 models need vec-256-layer-9.onnx in the models folder instead.");
+                ui.add_space(8.0);
+                step(ui, 2, "Add voice models");
+                note(ui, "Drop RVC voice files (.onnx) on this window, or put them in the models folder. Only use voices you have the right to use.");
+                if btn(ui, Some(Icon::Folder), "Open models folder", Look::Soft).clicked() {
+                    let _ = std::fs::create_dir_all(&dir);
+                    system::open(&dir.display().to_string());
+                }
+            });
+            card(ui, "Your AI voices", |ui| {
+                if self.ai_models.is_empty() {
+                    note(ui, "No voice models yet.");
+                }
+                ui.horizontal_wrapped(|ui| {
+                    for name in self.ai_models.clone() {
+                        let on = self.ai_voice == name;
+                        if btn(ui, Some(Icon::Sparkle), &name, Look::Chip(on)).clicked() {
+                            self.set_ai((!on).then_some(name));
+                            if !on {
+                                s.bypass = false;
+                                self.ensure_live();
+                            }
+                        }
+                    }
+                });
+                if btn(ui, Some(Icon::Refresh), "Refresh list", Look::Ghost).clicked() {
+                    self.ai_models = ai::list(&dir);
+                }
+            });
+            if !self.ai_voice.is_empty() {
+                card(ui, "Now playing", |ui| {
+                    let st = self.links.ai.lock().unwrap().as_ref().map(|a| a.status.lock().unwrap().clone()).unwrap_or_default();
+                    let (icon, color) = if st.contains("running on") { (Icon::Check, LIVE) } else if st.contains("Loading") { (Icon::Info, MUTED) } else { (Icon::Warning, WARN) };
+                    icon_label(ui, icon, &st, color);
+                    slider(ui, &mut s.ai_key, -24.0..=24.0, "Pitch (semitones)", "+12 when a man uses a woman's model, -12 the other way.");
+                    note(ui, "Delay is about 0.3-0.5 s. Click the voice again, or pick a normal voice, to turn it off.");
+                });
+            }
+        });
     }
 
     fn tune_page(&mut self, ui: &mut egui::Ui, s: &mut Shared) {
@@ -1432,6 +1538,7 @@ impl eframe::App for App {
                 self.banners(ui, &mut s, &problems);
                 match self.page {
                     Page::Voices => self.voices_page(ui, &mut s),
+                    Page::Ai => self.ai_page(ui, &mut s),
                     Page::Tune => self.tune_page(ui, &mut s),
                     Page::Mic => self.mic_page(ui, &mut s, live, &problems),
                     Page::Lab => self.lab_page(ui, &mut s, live),
@@ -1448,6 +1555,15 @@ impl eframe::App for App {
                 });
                 ui.ctx().request_repaint_after(Duration::from_millis(500));
             }
+        }
+
+        // Picking a normal voice turns the AI voice off.
+        if s.p != orig.p && !self.ai_voice.is_empty() {
+            self.set_ai(None);
+        }
+        let dropped: Vec<_> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !dropped.is_empty() {
+            self.add_ai_files(&dropped);
         }
 
         // Only write back if the UI changed something, so hotkey changes made meanwhile survive.
@@ -1473,6 +1589,8 @@ impl eframe::App for App {
             custom: self.custom.clone(),
             setup_done: self.setup_done,
             base: Some(self.base),
+            ai_voice: self.ai_voice.clone(),
+            ai_key: s.ai_key,
         };
         eframe::set_value(storage, eframe::APP_KEY, &saved);
     }

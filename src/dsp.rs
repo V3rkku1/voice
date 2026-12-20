@@ -168,16 +168,16 @@ impl Default for Params {
 
 /// RBJ biquad. Coefficients recomputed only when the settings change.
 #[derive(Default)]
-struct Biquad { key: (u8, f32, f32), b: [f32; 3], a: [f32; 2], x: [f32; 2], y: [f32; 2] }
+pub(crate) struct Biquad { key: (u8, f32, f32), b: [f32; 3], a: [f32; 2], x: [f32; 2], y: [f32; 2] }
 
-const LOWPASS: u8 = 1;
+pub(crate) const LOWPASS: u8 = 1;
 const HIGHPASS: u8 = 2;
 const BELL: u8 = 3;
 const LOWSHELF: u8 = 4;
 const HIGHSHELF: u8 = 5;
 
 impl Biquad {
-    fn run(&mut self, x: f32, kind: u8, f: f32, db: f32, sr: f32) -> f32 {
+    pub(crate) fn run(&mut self, x: f32, kind: u8, f: f32, db: f32, sr: f32) -> f32 {
         if self.key != (kind, f, db) {
             self.key = (kind, f, db);
             let w = 2.0 * PI * f.min(sr * 0.45) / sr;
@@ -257,37 +257,13 @@ impl Psola {
 
     /// YIN pitch period in samples over the newest input, None when unvoiced or silent.
     fn detect(&mut self) -> Option<f32> {
-        let (len, maxl) = (self.dec.len(), self.diff.len() - 1);
+        let len = self.dec.len();
         let minl = (self.sr / 2.0 / 500.0) as usize;
         for j in 0..len {
             let p = self.t - 2 * (len - j) as i64;
             self.dec[j] = 0.5 * (self.inb[p.rem_euclid(RING) as usize] + self.inb[(p + 1).rem_euclid(RING) as usize]);
         }
-        let d = &self.dec;
-        if d.iter().map(|x| x * x).sum::<f32>() / (len as f32) < 1e-6 {
-            return None;
-        }
-        let w = len - maxl;
-        let mut run = 0.0;
-        self.diff[0] = 1.0;
-        for tau in 1..=maxl {
-            let s: f32 = (0..w).map(|j| (d[j] - d[j + tau]).powi(2)).sum();
-            run += s;
-            self.diff[tau] = if run > 0.0 { s * tau as f32 / run } else { 1.0 };
-        }
-        // First dip near the deepest one: avoids locking onto formant ringing or octave errors.
-        let best = self.diff[minl..maxl].iter().cloned().fold(f32::MAX, f32::min);
-        if best > 0.35 {
-            return None;
-        }
-        let mut tau = (minl..maxl).find(|&t| self.diff[t] < best + 0.03)?;
-        while tau + 1 < maxl && self.diff[tau + 1] < self.diff[tau] {
-            tau += 1;
-        }
-        let (a, b, c) = (self.diff[tau - 1], self.diff[tau], self.diff[tau + 1]);
-        let den = a - 2.0 * b + c;
-        let off = if den.abs() > 1e-9 { (0.5 * (a - c) / den).clamp(-1.0, 1.0) } else { 0.0 };
-        Some(2.0 * (tau as f32 + off))
+        yin(&self.dec, minl, &mut self.diff).map(|p| 2.0 * p)
     }
 
     fn process(&mut self, x: f32, ratio: f32, formant: f32) -> f32 {
@@ -319,6 +295,35 @@ impl Psola {
         let i = o.rem_euclid(RING) as usize;
         std::mem::take(&mut self.out[i])
     }
+}
+
+/// YIN pitch period of `d` in samples, None when unvoiced or silent. `diff` sets the longest period.
+pub(crate) fn yin(d: &[f32], minl: usize, diff: &mut [f32]) -> Option<f32> {
+    let (len, maxl) = (d.len(), diff.len() - 1);
+    if d.iter().map(|x| x * x).sum::<f32>() / (len as f32) < 1e-6 {
+        return None;
+    }
+    let w = len - maxl;
+    let mut run = 0.0;
+    diff[0] = 1.0;
+    for tau in 1..=maxl {
+        let s: f32 = (0..w).map(|j| (d[j] - d[j + tau]).powi(2)).sum();
+        run += s;
+        diff[tau] = if run > 0.0 { s * tau as f32 / run } else { 1.0 };
+    }
+    // First dip near the deepest one: avoids locking onto formant ringing or octave errors.
+    let best = diff[minl..maxl].iter().cloned().fold(f32::MAX, f32::min);
+    if best > 0.35 {
+        return None;
+    }
+    let mut tau = (minl..maxl).find(|&t| diff[t] < best + 0.03)?;
+    while tau + 1 < maxl && diff[tau + 1] < diff[tau] {
+        tau += 1;
+    }
+    let (a, b, c) = (diff[tau - 1], diff[tau], diff[tau + 1]);
+    let den = a - 2.0 * b + c;
+    let off = if den.abs() > 1e-9 { (0.5 * (a - c) / den).clamp(-1.0, 1.0) } else { 0.0 };
+    Some(tau as f32 + off)
 }
 
 /// Freeverb-style room: 4 damped combs into 2 allpasses. `room` 0..1 sets decay length.

@@ -18,6 +18,7 @@ pub struct Shared {
     pub bypass: bool,
     pub monitor: f32, // monitor volume; only used when a monitor device is open
     pub favs: [Option<Params>; 9],
+    pub ai_key: f32, // AI voice pitch shift, semitones
 }
 
 /// Levels measured on the audio thread, read by the UI for meters and problem detection.
@@ -104,6 +105,7 @@ pub struct Links {
     pub stats: Arc<Mutex<Stats>>,
     pub lab: Arc<Mutex<Lab>>,
     pub error: Arc<Mutex<String>>,
+    pub ai: Arc<Mutex<Option<crate::ai::Live>>>, // Some: an AI voice replaces the effects
 }
 
 pub fn start(input: &str, output: &str, monitor: Option<&str>, l: &Links) -> Result<Engine, Box<dyn Error>> {
@@ -123,9 +125,8 @@ pub fn start(input: &str, output: &str, monitor: Option<&str>, l: &Links) -> Res
 
     let mut fx = Effects::new(sr as f32);
     let mut chain = MicChain::new(sr as f32);
-    let (shared, level, stats, lab, err) = (l.shared.clone(), l.level.clone(), l.stats.clone(), l.lab.clone(), l.error.clone());
-    let push = move |q: &Queue, y: f32| {
-        let mut q = q.lock().unwrap();
+    let (shared, level, stats, lab, err, ai) = (l.shared.clone(), l.level.clone(), l.stats.clone(), l.lab.clone(), l.error.clone(), l.ai.clone());
+    let push = move |q: &mut VecDeque<f32>, y: f32| {
         q.push_back(y);
         if q.len() > max_queue {
             q.pop_front();
@@ -136,6 +137,11 @@ pub fn start(input: &str, output: &str, monitor: Option<&str>, l: &Links) -> Res
         move |data: &[f32], _: &_| {
             let s = *shared.lock().unwrap();
             let mut lab = lab.lock().unwrap();
+            // One lock per callback, not per sample: the output thread waits on the same queues.
+            let (mut mq, mut nq) = (main_q.lock().unwrap(), mon_q.as_ref().map(|q| q.lock().unwrap()));
+            let ai = ai.lock().unwrap();
+            let mut ai_out = ai.as_ref().map(|a| a.out.lock().unwrap());
+            let mut ai_in = Vec::with_capacity(if ai_out.is_some() { data.len() / in_ch } else { 0 });
             let (mut peak, mut raw_sum, mut sum, mut clipped) = (0f32, 0f32, 0f32, 0u32);
             for frame in data.chunks(in_ch) {
                 let raw = frame.iter().sum::<f32>() / in_ch as f32;
@@ -149,14 +155,26 @@ pub fn start(input: &str, output: &str, monitor: Option<&str>, l: &Links) -> Res
                     lab.clip.push(x);
                     lab.recording = lab.clip.len() < MAX_CLIP_SECS * sr as usize;
                 }
-                let y = limit(if s.bypass { x } else { fx.process(x, &s.p) } * s.volume);
+                let y = match ai_out.as_mut() {
+                    _ if s.bypass => x,
+                    Some(q) => {
+                        ai_in.push(x);
+                        q.pop_front().unwrap_or(0.0)
+                    }
+                    None => fx.process(x, &s.p),
+                };
+                let y = limit(y * s.volume);
                 peak = peak.max(y.abs());
-                push(&main_q, y);
-                if let Some(q) = &mon_q {
+                push(&mut mq, y);
+                if let Some(q) = nq.as_mut() {
                     push(q, limit(y * s.monitor));
                 }
             }
-            drop(lab);
+            drop((lab, mq, nq, ai_out));
+            if let Some(a) = ai.as_ref() {
+                let _ = a.tx.send((sr, s.ai_key, ai_in));
+            }
+            drop(ai);
             level.store(peak.to_bits(), Ordering::Relaxed);
 
             let n = (data.len() / in_ch).max(1) as f32;
@@ -286,8 +304,8 @@ mod tests {
         println!("outputs {:?}\ninputs {:?}", outputs(), inputs());
         let cable_in = outputs().into_iter().find(|n| crate::health::is_cable(n) && !n.to_lowercase().contains("16 ch")).expect("no cable output");
         let cable_out = find(inputs(), "CABLE Output");
-        let shared = Shared { p: Params::default(), preset: 0, mic: Mic::default(), volume: 0.0, bypass: true, monitor: 0.0, favs: [None; 9] };
-        let links = Links { shared: Arc::new(Mutex::new(shared)), level: Default::default(), stats: Default::default(), lab: Default::default(), error: Default::default() };
+        let shared = Shared { p: Params::default(), preset: 0, mic: Mic::default(), volume: 0.0, bypass: true, monitor: 0.0, favs: [None; 9], ai_key: 0.0 };
+        let links = Links { shared: Arc::new(Mutex::new(shared)), level: Default::default(), stats: Default::default(), lab: Default::default(), error: Default::default(), ai: Default::default() };
         // volume 0: the engine's own output also goes to CABLE Input and must not feed back
         let _engine = start(&cable_out, &cable_in, None, &links).unwrap();
         let sr = links.lab.lock().unwrap().sr;

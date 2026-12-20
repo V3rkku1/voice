@@ -10,6 +10,7 @@ pub static RESTART: AtomicBool = AtomicBool::new(false);
 pub struct Release {
     pub version: String,
     pub url: String,
+    pub dml: Option<String>, // DirectML.dll for AI voices on the GPU
 }
 
 fn curl() -> Command {
@@ -34,14 +35,12 @@ pub fn check() -> Result<Option<Release>, String> {
     }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
     let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v');
-    let url = v["assets"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|a| a["name"] == "voice.exe") // not the installer
-        .and_then(|a| a["browser_download_url"].as_str());
+    let asset = |name: &str| {
+        v["assets"].as_array().into_iter().flatten().find(|a| a["name"] == name).and_then(|a| a["browser_download_url"].as_str()).map(String::from)
+    };
+    let url = asset("voice.exe"); // not the installer
     Ok(match url {
-        Some(u) if newer(tag, env!("CARGO_PKG_VERSION")) => Some(Release { version: tag.into(), url: u.into() }),
+        Some(u) if newer(tag, env!("CARGO_PKG_VERSION")) => Some(Release { version: tag.into(), url: u, dml: asset("DirectML.dll") }),
         _ => None,
     })
 }
@@ -61,6 +60,14 @@ pub fn install(r: &Release) -> Result<(), String> {
     if let Err(e) = fs::rename(&new, &exe) {
         let _ = fs::rename(&old, &exe);
         return Err(e.to_string());
+    }
+    // Installs from before AI voices lack DirectML.dll; without it AI voices run on the CPU.
+    let dll = exe.with_file_name("DirectML.dll");
+    if let (false, Some(u)) = (dll.exists(), &r.dml) {
+        let part = dll.with_extension("part");
+        if curl().arg("-o").arg(&part).arg(u).status().is_ok_and(|s| s.success()) {
+            let _ = fs::rename(&part, &dll);
+        }
     }
     RESTART.store(true, Ordering::SeqCst);
     Ok(())

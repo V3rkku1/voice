@@ -27,6 +27,7 @@ Name: vbcable; Description: "Install VB-Audio Virtual Cable (free, needed for Di
 
 [Files]
 Source: "target\release\voice.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "target\release\DirectML.dll"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Voice Changer"; Filename: "{app}\voice.exe"

@@ -1,0 +1,300 @@
+// AI voices: RVC voice models (.onnx, as exported by RVC WebUI) run live with ONNX Runtime,
+// on the GPU through DirectML when Windows has one, else on the CPU.
+// Mic audio goes to a worker thread in 240 ms blocks; converted audio comes back ~0.3-0.5 s later.
+// Skipped: RMVPE pitch model (the YIN tracker from dsp is used), feature index retrieval, speaker picker (speaker 0).
+use crate::dsp::{Biquad, LOWPASS, yin};
+use ort::session::Session;
+use ort::value::Tensor;
+use std::collections::VecDeque;
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+/// Speech encoders RVC models need, downloaded once. v2 models take 768 features, v1 models 256.
+pub const ENCODERS: [&str; 2] = ["vec-768-layer-12.onnx", "vec-256-layer-9.onnx"];
+pub const ENCODER_URL: &str = "https://huggingface.co/NaruseMioShirakana/MoeSS-SUBModel/resolve/main/";
+
+const SR: usize = 16000; // model input rate
+const HOP: usize = 160; // one RVC frame = 10 ms
+const BLOCK: usize = 3840; // new audio per run: 240 ms, a multiple of the encoder's 320-sample step
+const WINDOW: usize = 3 * BLOCK; // with older audio before it, so words keep their sound
+const FADE: f32 = 0.04; // seconds of crossfade between blocks
+const MAX_OUT: f32 = 0.6; // seconds queued before old audio is dropped
+
+pub type Msg = (u32, f32, Vec<f32>); // device rate, pitch shift in semitones, mono mic samples
+
+/// A running AI voice. The audio thread sends mic samples and pops converted ones.
+pub struct Live {
+    pub tx: Sender<Msg>,
+    pub out: Arc<Mutex<VecDeque<f32>>>,
+    pub status: Arc<Mutex<String>>,
+}
+
+/// Where AI voice files live: %APPDATA%\Voice Changer\models.
+pub fn dir() -> PathBuf {
+    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("Voice Changer").join("models")
+}
+
+/// Voice model names (file names without .onnx) in `dir`. Encoder files are not voices.
+pub fn list(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("onnx")))
+        .filter_map(|p| p.file_stem()?.to_str().map(String::from))
+        .filter(|n| !n.starts_with("vec-"))
+        .collect();
+    v.sort();
+    v
+}
+
+pub fn start(dir: &Path, voice: &str) -> Live {
+    let (tx, rx) = channel();
+    let (out, status) = (Arc::new(Mutex::new(VecDeque::new())), Arc::new(Mutex::new("Loading AI voice…".to_string())));
+    let (o, st, dir, voice) = (out.clone(), status.clone(), dir.to_path_buf(), voice.to_string());
+    std::thread::spawn(move || {
+        if let Err(e) = worker(&dir, &voice, rx, &o, &st) {
+            *st.lock().unwrap() = format!("AI voice failed: {e}");
+        }
+    });
+    Live { tx, out, status }
+}
+
+/// GPU (DirectML) session when it works, else CPU. Returns whether the GPU is used.
+fn session(env: &ort::environment::Environment, path: &Path) -> Result<(Session, bool), Box<dyn Error>> {
+    // DirectML.dll is delay-loaded (.cargo/config.toml): only touch the GPU path when the installer put it next to the exe.
+    #[cfg(windows)]
+    if std::env::current_exe().is_ok_and(|e| e.with_file_name("DirectML.dll").exists()) {
+        let gpu = || -> Result<Session, Box<dyn Error>> {
+            Ok(Session::builder(env)?
+                .with_memory_pattern(false)? // DirectML needs these two off
+                .with_parallel_execution(false)?
+                .with_execution_providers([ort::ep::DirectML::default().build().error_on_failure()])?
+                .commit_from_file(path)?)
+        };
+        if let Ok(s) = gpu() {
+            return Ok((s, true));
+        }
+    }
+    Ok((Session::builder(env)?.commit_from_file(path)?, false))
+}
+
+struct Models {
+    enc: Session,
+    voice_model: Session,
+    rng: u32,
+    diff: Vec<f32>,
+}
+
+impl Models {
+    /// Converts 16 kHz audio. Returns the new voice and its sample rate.
+    fn convert(&mut self, w: &[f32], key: f32) -> Result<(Vec<f32>, usize), Box<dyn Error>> {
+        let name = self.enc.inputs()[0].name().to_string();
+        let out = self.enc.run(ort::inputs![name => Tensor::from_array(([1usize, 1, w.len()], w.to_vec()))?])?;
+        let (shape, feats) = out[0].try_extract_tensor::<f32>()?;
+        let (t, c) = (shape[1] as usize, shape[2] as usize);
+        // The encoder gives 50 frames/s, RVC wants 100: repeat each frame.
+        let n = 2 * t;
+        let phone: Vec<f32> = feats.chunks(c).flat_map(|f| f.iter().chain(f)).copied().collect();
+        drop(out);
+
+        let maxl = SR / 70; // lowest pitch tracked: 70 Hz
+        let shift = 2f32.powf(key / 12.0);
+        let pitchf: Vec<f32> = (0..n)
+            .map(|i| {
+                let c = i * HOP + HOP / 2;
+                if c < maxl || c + maxl > w.len() {
+                    return 0.0;
+                }
+                yin(&w[c - maxl..c + maxl], SR / 500, &mut self.diff).map_or(0.0, |p| SR as f32 / p * shift)
+            })
+            .collect();
+        // RVC's coarse pitch: mel scale 50-1100 Hz mapped to 1..255, 1 = unvoiced.
+        let mel = |f: f32| 1127.0 * (1.0 + f / 700.0).ln();
+        let (lo, hi) = (mel(50.0), mel(1100.0));
+        let pitch: Vec<i64> = pitchf.iter().map(|&f| if f > 0.0 { ((mel(f) - lo) * 254.0 / (hi - lo) + 1.0).round().clamp(1.0, 255.0) as i64 } else { 1 }).collect();
+        let rnd: Vec<f32> = (0..192 * n).map(|_| self.gauss()).collect();
+
+        let out = self.voice_model.run(ort::inputs![
+            "phone" => Tensor::from_array(([1usize, n, c], phone))?,
+            "phone_lengths" => Tensor::from_array(([1usize], vec![n as i64]))?,
+            "pitch" => Tensor::from_array(([1usize, n], pitch))?,
+            "pitchf" => Tensor::from_array(([1usize, n], pitchf))?,
+            "ds" => Tensor::from_array(([1usize], vec![0i64]))?,
+            "rnd" => Tensor::from_array(([1usize, 192, n], rnd))?,
+        ])?;
+        let audio = out[0].try_extract_tensor::<f32>()?.1.to_vec();
+        let sr = (audio.len() * 100 / n.max(1) + 50) / 100 * 100; // whole hundreds: 32000, 40000, 48000
+        Ok((audio, sr))
+    }
+
+    /// Standard normal noise (Box-Muller over xorshift).
+    fn gauss(&mut self) -> f32 {
+        let mut u = || {
+            self.rng ^= self.rng << 13;
+            self.rng ^= self.rng >> 17;
+            self.rng ^= self.rng << 5;
+            ((self.rng >> 8) as f32 + 1.0) / (1u32 << 24) as f32
+        };
+        let (a, b) = (u(), u());
+        (-2.0f32 * a.ln()).sqrt() * (std::f32::consts::TAU * b).cos()
+    }
+}
+
+/// Linear resampler with an optional anti-alias low-pass in front.
+struct Resample {
+    pos: f64,
+    prev: f32,
+    lp: [Biquad; 2],
+}
+
+impl Resample {
+    fn new() -> Self {
+        Self { pos: 0.0, prev: 0.0, lp: Default::default() }
+    }
+
+    fn run(&mut self, input: &[f32], from: usize, to: usize, out: &mut impl Extend<f32>) {
+        let step = from as f64 / to as f64;
+        for &x in input {
+            let x = if to < from { self.lp.iter_mut().fold(x, |y, f| f.run(y, LOWPASS, to as f32 * 0.45, 0.0, from as f32)) } else { x };
+            // emit every output sample that falls between prev and x
+            while self.pos < 1.0 {
+                out.extend([self.prev + (x - self.prev) * self.pos as f32]);
+                self.pos += step;
+            }
+            self.pos -= 1.0;
+            self.prev = x;
+        }
+    }
+}
+
+fn worker(dir: &Path, voice: &str, rx: Receiver<Msg>, out: &Mutex<VecDeque<f32>>, status: &Mutex<String>) -> Result<(), Box<dyn Error>> {
+    let env = ort::init().build()?;
+    let (voice_model, gpu) = session(&env, &dir.join(format!("{voice}.onnx")))?;
+    let dim = voice_model.inputs().iter().find(|i| i.name() == "phone").and_then(|i| i.dtype().tensor_shape()?.last().copied());
+    let enc_file = ENCODERS[(dim == Some(256)) as usize];
+    let enc_path = dir.join(enc_file);
+    if !enc_path.exists() {
+        return Err(format!("{enc_file} is missing. Press Download speech encoder.").into());
+    }
+    let (enc, _) = session(&env, &enc_path)?;
+    let mut m = Models { enc, voice_model, rng: 0x9E37_79B9, diff: vec![0.0; SR / 70 + 1] };
+    let device = if gpu { "GPU" } else { "CPU" };
+    *status.lock().unwrap() = format!("AI voice running on {device}");
+
+    let (mut down, mut up) = (Resample::new(), Resample::new());
+    let (mut window, mut pending, mut tail) = (vec![0.0f32; WINDOW], Vec::new(), Vec::<f32>::new());
+    let mut seg = Vec::new();
+    for (sr, key, samples) in rx {
+        let sr = sr as usize;
+        down.run(&samples, sr, SR, &mut pending);
+        if pending.len() > 3 * BLOCK {
+            // Falling behind: skip old audio instead of letting the delay grow.
+            pending.drain(..pending.len() - BLOCK);
+            *status.lock().unwrap() = format!("AI voice is too slow on {device}: try a smaller model");
+        }
+        while pending.len() >= BLOCK {
+            window.drain(..BLOCK);
+            window.extend(pending.drain(..BLOCK));
+            let t0 = Instant::now();
+            let (audio, osr) = m.convert(&window, key)?;
+            let (b, f) = (BLOCK * osr / SR, (FADE * osr as f32) as usize);
+            if audio.len() < b + f {
+                return Err("model gave too little audio".into());
+            }
+            // Play the newest block minus a fade's worth (the very end is least accurate),
+            // blended into the end of the last block.
+            let end = audio.len() - f;
+            seg.clear();
+            seg.extend_from_slice(&audio[end - b..end]);
+            for (i, t) in tail.iter().enumerate().take(f) {
+                let k = i as f32 / f as f32;
+                seg[i] = t * (1.0 - k) + seg[i] * k;
+            }
+            tail.clear();
+            tail.extend_from_slice(&audio[end..]);
+            let mut q = out.lock().unwrap();
+            up.run(&seg, osr, sr, &mut *q);
+            let max = (MAX_OUT * sr as f32) as usize;
+            if q.len() > max {
+                let extra = q.len() - max;
+                q.drain(..extra);
+            }
+            drop(q);
+            if t0.elapsed().as_secs_f32() < BLOCK as f32 / SR as f32 {
+                *status.lock().unwrap() = format!("AI voice running on {device}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the whole path with tiny stand-in models (tests/fixtures/make.py):
+    /// the fake voice outputs each frame's pitch, so the output level is the tracked pitch in Hz.
+    #[test]
+    fn pipeline_tracks_pitch_and_keeps_time() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        assert_eq!(list(&dir), ["test-voice"]);
+        let live = start(&dir, "test-voice");
+        let sr = 48000;
+        let tone: Vec<f32> = (0..sr * 2).map(|i| 0.3 * (std::f32::consts::TAU * 220.0 * i as f32 / sr as f32).sin()).collect();
+        for c in tone.chunks(480) {
+            live.tx.send((sr as u32, 12.0, c.to_vec())).unwrap();
+        }
+        drop(live.tx);
+        for _ in 0..200 {
+            if live.status.lock().unwrap().contains("running") && live.out.lock().unwrap().len() >= sr {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let st = live.status.lock().unwrap().clone();
+        println!("{st}");
+        assert!(st.contains("running"), "{st}");
+        let out: Vec<f32> = live.out.lock().unwrap().iter().copied().collect();
+        // 2 s in = 8 blocks; the queue caps at MAX_OUT, so check the newest audio
+        assert!(out.len() >= (MAX_OUT * sr as f32) as usize - 10, "only {} samples out", out.len());
+        let last = &out[out.len() - sr / 10..];
+        let avg = last.iter().sum::<f32>() / last.len() as f32;
+        assert!((avg - 440.0).abs() < 10.0, "pitch {avg} Hz, want 440 (220 Hz + 12 semitones)");
+    }
+
+    /// Real models: AI_MODELS=<folder with vec-768-layer-12.onnx> AI_VOICE=<name> cargo test --release -- --ignored real_model
+    #[test]
+    #[ignore]
+    fn real_model_keeps_up() {
+        let (Some(dir), Some(voice)) = (std::env::var_os("AI_MODELS"), std::env::var("AI_VOICE").ok()) else { return };
+        let live = start(Path::new(&dir), &voice);
+        let sr = 48000;
+        // 150 Hz buzz with a vowel-ish lilt, 3 s, sent in real time
+        let src: Vec<f32> = (0..sr * 3).map(|i| { let t = i as f32 / sr as f32; 0.2 * ((std::f32::consts::TAU * 150.0 * t).sin() + 0.5 * (std::f32::consts::TAU * 450.0 * t).sin()) }).collect();
+        while !live.status.lock().unwrap().contains("running") {
+            assert!(!live.status.lock().unwrap().contains("failed"), "{}", live.status.lock().unwrap());
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let mut played = 0usize;
+        for c in src.chunks(480) {
+            live.tx.send((sr as u32, 0.0, c.to_vec())).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            played += live.out.lock().unwrap().drain(..).map(|x| x.abs()).filter(|&x| x > 0.01).count();
+        }
+        let st = live.status.lock().unwrap().clone();
+        println!("{st}; {played} loud samples out");
+        assert!(st.contains("running") && played > sr, "{st}, {played}");
+    }
+
+    #[test]
+    fn resample_keeps_duration() {
+        let mut r = Resample::new();
+        let mut out = Vec::new();
+        for c in vec![0.0; 48000].chunks(480) {
+            r.run(c, 48000, 16000, &mut out);
+        }
+        assert!((out.len() as i32 - 16000).abs() <= 1, "{}", out.len());
+    }
+}

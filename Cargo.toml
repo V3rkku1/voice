@@ -1,15 +1,21 @@
 [package]
 name = "voice"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 
 [dependencies]
 cpal = "0.18.2"
 eframe = { version = "0.38.1", features = ["persistence"] }
 global-hotkey = "0.11.0"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-native", "api-22"] }
 nnnoiseless = { version = "0.5.2", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["directml"] }
+
 [profile.release]
 strip = true
+lto = true
+codegen-units = 1

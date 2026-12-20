@@ -15,6 +15,10 @@ jobs:
       - uses: actions/checkout@v4
       - run: cargo test --release
       - run: cargo build --release
+      - name: AI voice on DirectML
+        run: |
+          Copy-Item target/release/DirectML.dll target/release/deps/ # so the test exe finds it like voice.exe does
+          cargo test --release ai:: -- --nocapture
       - name: Build installer
         run: |
           choco install innosetup -y --no-progress
@@ -27,9 +31,10 @@ jobs:
           path: |
             dist/VoiceChangerSetup.exe
             target/release/voice.exe
+            target/release/DirectML.dll
           retention-days: 7
       - if: startsWith(github.ref, 'refs/tags/v')
-        run: gh release create $env:GITHUB_REF_NAME dist/VoiceChangerSetup.exe target/release/voice.exe --generate-notes; if (-not $?) { gh release upload $env:GITHUB_REF_NAME dist/VoiceChangerSetup.exe target/release/voice.exe --clobber }
+        run: gh release create $env:GITHUB_REF_NAME dist/VoiceChangerSetup.exe target/release/voice.exe target/release/DirectML.dll --generate-notes; if (-not $?) { gh release upload $env:GITHUB_REF_NAME dist/VoiceChangerSetup.exe target/release/voice.exe target/release/DirectML.dll --clobber }
         env:
           GH_TOKEN: ${{ github.token }}
       # Real-Windows check-up: install VB-Cable with the app itself, loop audio through it, open the window.
