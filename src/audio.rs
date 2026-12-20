@@ -81,6 +81,13 @@ fn output_device(name: &str) -> Result<cpal::Device, Box<dyn Error>> {
     Ok(found.ok_or("Output not found. Press ↻ in Setup.")?)
 }
 
+/// A one-off glitch (xrun) is not worth a banner; real failures are.
+fn report(err: &Mutex<String>, e: cpal::Error) {
+    if e.kind() != cpal::ErrorKind::Xrun {
+        *err.lock().unwrap() = e.to_string();
+    }
+}
+
 fn db(x: f32) -> f32 {
     20.0 * (x + 1e-9).log10()
 }
@@ -161,7 +168,7 @@ pub fn start(input: &str, output: &str, monitor: Option<&str>, l: &Links) -> Res
             st.min_raw_db = st.min_raw_db.min(raw_db);
             st.max_raw_db = st.max_raw_db.max(raw_db);
         },
-        move |e| *err.lock().unwrap() = e.to_string(),
+        move |e| report(&err, e),
         None,
     )?;
     istream.play()?;
@@ -196,7 +203,7 @@ fn open_output(name: &str, q: Queue, in_rate: u32, error: &Arc<Mutex<String>>) -
                 frame.fill(s);
             }
         },
-        move |e| *err.lock().unwrap() = e.to_string(),
+        move |e| report(&err, e),
         None,
     )?;
     stream.play()?;
