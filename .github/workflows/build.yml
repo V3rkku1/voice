@@ -22,7 +22,7 @@ jobs:
           Remove-Item target/release/DirectML.dll
           Copy-Item $real target/release/DirectML.dll
           # put it next to the test exe too, so the GPU path runs like it does for voice.exe
-          $exe = cargo test --release --no-run --message-format=json | ConvertFrom-Json | Where-Object { $_.executable } | Select-Object -First 1 -ExpandProperty executable
+          $exe = cargo test --release --no-run --message-format=json | ConvertFrom-Json | Where-Object { $_.executable -and $_.profile.test } | Select-Object -First 1 -ExpandProperty executable
           Copy-Item $real (Join-Path (Split-Path $exe) DirectML.dll)
           $out = & $exe ai:: --nocapture --test-threads=1 2>&1
           $out | Out-Host
