@@ -1,14 +1,18 @@
 use std::f32::consts::PI;
+use std::f64::consts::PI as PI64;
 
 #[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)] // settings saved by older versions still load
 pub struct Params {
     pub pitch: f32,
+    pub formant: f32,
     pub wobble: f32,
     pub robot: f32,
     pub robot_hz: f32,
     pub echo: f32,
     pub drive: f32,
+    pub tone_hz: f32,
+    pub tone_db: f32,
     pub lowcut: f32,
     pub highcut: f32,
     pub hold: f32,
@@ -18,19 +22,28 @@ pub struct Params {
 }
 
 const N: Params = Params {
-    pitch: 1.0, wobble: 0.0, robot: 0.0, robot_hz: 50.0, echo: 0.0, drive: 0.0,
-    lowcut: 20.0, highcut: 20000.0, hold: 1.0, bits: 0.0, noise: 0.0, dropout: 0.0,
+    pitch: 1.0, formant: 1.0, wobble: 0.0, robot: 0.0, robot_hz: 50.0, echo: 0.0, drive: 0.0,
+    tone_hz: 1000.0, tone_db: 0.0, lowcut: 20.0, highcut: 20000.0,
+    hold: 1.0, bits: 0.0, noise: 0.0, dropout: 0.0,
 };
 
-/// (group, "emoji name", params)
-pub const PRESETS: [(&str, &str, Params); 24] = [
+/// (group, "emoji name", params). Character presets are generic style-alikes, not copies of real voices.
+pub const PRESETS: [(&str, &str, Params); 36] = [
+    ("Realistic", "👩 Woman", Params { pitch: 1.65, formant: 1.18, ..N }),
+    ("Realistic", "👨 Man", Params { pitch: 0.62, formant: 0.86, ..N }),
+    ("Realistic", "👧 Girl", Params { pitch: 1.9, formant: 1.3, ..N }),
+    ("Realistic", "👦 Boy", Params { pitch: 1.45, formant: 1.2, ..N }),
+    ("Realistic", "👵 Old woman", Params { pitch: 1.5, formant: 1.12, wobble: 0.025, highcut: 7000.0, ..N }),
+    ("Realistic", "👴 Old man", Params { pitch: 0.85, formant: 0.93, wobble: 0.03, highcut: 6000.0, ..N }),
+    ("Realistic", "🎙 Deep host", Params { pitch: 0.85, formant: 0.95, tone_hz: 120.0, tone_db: 4.0, drive: 8.0, ..N }),
+    ("Realistic", "🌸 Soft woman", Params { pitch: 1.55, formant: 1.15, tone_hz: 3000.0, tone_db: -3.0, highcut: 9000.0, ..N }),
     ("Fun", "🙂 Normal", N),
-    ("Fun", "🐿 Chipmunk", Params { pitch: 1.8, ..N }),
-    ("Fun", "🐻 Deep", Params { pitch: 0.65, ..N }),
+    ("Fun", "🐿 Chipmunk", Params { pitch: 1.8, formant: 1.8, ..N }),
+    ("Fun", "🐻 Deep", Params { pitch: 0.65, formant: 0.75, ..N }),
     ("Fun", "🤖 Robot", Params { robot: 1.0, echo: 0.2, drive: 10.0, ..N }),
-    ("Fun", "👽 Alien", Params { pitch: 1.3, robot: 0.6, robot_hz: 130.0, echo: 0.4, ..N }),
-    ("Fun", "👾 Monster", Params { pitch: 0.55, robot: 0.3, robot_hz: 30.0, echo: 0.1, drive: 40.0, ..N }),
-    ("Fun", "🦇 Cave", Params { pitch: 0.9, echo: 0.7, highcut: 6000.0, ..N }),
+    ("Fun", "👽 Alien", Params { pitch: 1.3, formant: 1.3, robot: 0.6, robot_hz: 130.0, echo: 0.4, ..N }),
+    ("Fun", "👾 Monster", Params { pitch: 0.55, formant: 0.6, robot: 0.3, robot_hz: 30.0, echo: 0.1, drive: 40.0, ..N }),
+    ("Fun", "🦇 Cave", Params { pitch: 0.9, formant: 0.9, echo: 0.7, highcut: 6000.0, ..N }),
     ("Fun", "🌊 Underwater", Params { wobble: 0.03, echo: 0.3, highcut: 600.0, ..N }),
     ("Bad mic", "🎧 Cheap mic", Params { lowcut: 300.0, highcut: 4000.0, bits: 8.0, noise: 0.01, drive: 20.0, ..N }),
     ("Bad mic", "🥔 Potato mic", Params { lowcut: 400.0, highcut: 2500.0, hold: 8.0, bits: 4.0, noise: 0.02, drive: 50.0, ..N }),
@@ -40,35 +53,48 @@ pub const PRESETS: [(&str, &str, Params); 24] = [
     ("Bad mic", "📻 Radio", Params { lowcut: 500.0, highcut: 3000.0, drive: 30.0, noise: 0.01, ..N }),
     ("Bad mic", "📢 Megaphone", Params { lowcut: 600.0, highcut: 3500.0, drive: 80.0, echo: 0.1, ..N }),
     ("Bad mic", "🔊 Too loud", Params { drive: 100.0, bits: 6.0, lowcut: 150.0, ..N }),
-    ("Characters", "😈 Villain", Params { pitch: 0.6, robot: 0.15, robot_hz: 30.0, echo: 0.15, drive: 15.0, lowcut: 60.0, ..N }),
-    ("Characters", "👻 Ghost", Params { pitch: 1.1, wobble: 0.04, echo: 0.6, highcut: 5000.0, ..N }),
-    ("Characters", "👴 Old man", Params { pitch: 0.9, wobble: 0.03, highcut: 6000.0, ..N }),
-    ("Characters", "👶 Kid", Params { pitch: 1.4, ..N }),
-    ("Characters", "👹 Demon", Params { pitch: 0.5, robot: 0.2, robot_hz: 20.0, drive: 70.0, echo: 0.2, ..N }),
-    ("Characters", "💀 Zombie", Params { pitch: 0.75, wobble: 0.06, drive: 30.0, highcut: 3500.0, ..N }),
-    ("Characters", "✨ Fairy", Params { pitch: 1.6, echo: 0.3, highcut: 12000.0, ..N }),
-    ("Characters", "🏔 Giant", Params { pitch: 0.5, echo: 0.3, lowcut: 40.0, ..N }),
+    ("Characters", "🧽 Sponge", Params { pitch: 1.4, formant: 1.25, wobble: 0.01, tone_hz: 1500.0, tone_db: 8.0, lowcut: 200.0, ..N }),
+    ("Characters", "🦆 Duck", Params { pitch: 1.15, formant: 1.7, robot: 0.2, robot_hz: 60.0, drive: 20.0, tone_hz: 2000.0, tone_db: 10.0, lowcut: 500.0, ..N }),
+    ("Characters", "🌑 Dark lord", Params { pitch: 0.75, formant: 0.8, robot: 0.1, robot_hz: 40.0, drive: 25.0, tone_hz: 800.0, tone_db: 6.0, lowcut: 80.0, ..N }),
+    ("Characters", "🎬 Trailer guy", Params { pitch: 0.78, formant: 0.9, drive: 15.0, echo: 0.15, tone_hz: 100.0, tone_db: 6.0, ..N }),
+    ("Characters", "🤵 Butler bot", Params { pitch: 1.05, formant: 1.1, robot: 0.35, robot_hz: 90.0, tone_hz: 2500.0, tone_db: 6.0, highcut: 8000.0, ..N }),
+    ("Characters", "👺 Gremlin", Params { pitch: 1.5, formant: 1.4, wobble: 0.05, drive: 50.0, ..N }),
+    ("Characters", "😈 Villain", Params { pitch: 0.6, formant: 0.7, robot: 0.15, robot_hz: 30.0, echo: 0.15, drive: 15.0, lowcut: 60.0, ..N }),
+    ("Characters", "👻 Ghost", Params { pitch: 1.1, formant: 1.05, wobble: 0.04, echo: 0.6, highcut: 5000.0, ..N }),
+    ("Characters", "👹 Demon", Params { pitch: 0.5, formant: 0.6, robot: 0.2, robot_hz: 20.0, drive: 70.0, echo: 0.2, ..N }),
+    ("Characters", "💀 Zombie", Params { pitch: 0.75, formant: 0.8, wobble: 0.06, drive: 30.0, highcut: 3500.0, ..N }),
+    ("Characters", "✨ Fairy", Params { pitch: 1.6, formant: 1.5, echo: 0.3, highcut: 12000.0, ..N }),
+    ("Characters", "🏔 Giant", Params { pitch: 0.5, formant: 0.6, echo: 0.3, lowcut: 40.0, ..N }),
 ];
 
 impl Default for Params {
     fn default() -> Self { N }
 }
 
-/// RBJ biquad, Q = 0.707. Coefficients recomputed only when the cutoff changes.
+/// RBJ biquad. Coefficients recomputed only when the settings change.
 #[derive(Default)]
-struct Biquad { f: f32, b: [f32; 3], a: [f32; 2], x: [f32; 2], y: [f32; 2] }
+struct Biquad { key: (u8, f32, f32), b: [f32; 3], a: [f32; 2], x: [f32; 2], y: [f32; 2] }
+
+const LOWPASS: u8 = 1;
+const HIGHPASS: u8 = 2;
+const BELL: u8 = 3;
 
 impl Biquad {
-    fn run(&mut self, x: f32, f: f32, sr: f32, high: bool) -> f32 {
-        if f != self.f {
-            self.f = f;
+    fn run(&mut self, x: f32, kind: u8, f: f32, db: f32, sr: f32) -> f32 {
+        if self.key != (kind, f, db) {
+            self.key = (kind, f, db);
             let w = 2.0 * PI * f.min(sr * 0.45) / sr;
-            let (c, alpha) = (w.cos(), w.sin() / (2.0 * 0.707));
-            let a0 = 1.0 + alpha;
-            let s = if high { -1.0 } else { 1.0 };
-            let b0 = (1.0 - s * c) / 2.0 / a0;
-            self.b = [b0, s * 2.0 * b0, b0];
-            self.a = [-2.0 * c / a0, (1.0 - alpha) / a0];
+            let (c, s) = (w.cos(), w.sin());
+            let (b, a0, a) = if kind == BELL {
+                let (alpha, g) = (s / (2.0 * 1.4), 10f32.powf(db / 40.0));
+                ([1.0 + alpha * g, -2.0 * c, 1.0 - alpha * g], 1.0 + alpha / g, [-2.0 * c, 1.0 - alpha / g])
+            } else {
+                let (alpha, sg) = (s / (2.0 * 0.707), if kind == HIGHPASS { -1.0 } else { 1.0 });
+                let b0 = (1.0 - sg * c) / 2.0;
+                ([b0, sg * 2.0 * b0, b0], 1.0 + alpha, [-2.0 * c, 1.0 - alpha])
+            };
+            self.b = b.map(|v| v / a0);
+            self.a = a.map(|v| v / a0);
         }
         let y = self.b[0] * x + self.b[1] * self.x[0] + self.b[2] * self.x[1] - self.a[0] * self.y[0] - self.a[1] * self.y[1];
         self.x = [x, self.x[0]];
@@ -77,16 +103,125 @@ impl Biquad {
     }
 }
 
-/// Mono effect chain: pitch (+wobble), ring mod, drive, echo, low/high cut, then bad-mic stage.
+const RING: i64 = 1 << 14;
+const MAX_FORMANT: f32 = 1.8;
+
+/// TD-PSOLA: two-period grains cut at pitch-synchronous marks, re-spaced to change pitch and
+/// resampled to move formants on their own. Fixed latency ~45 ms. Skipped: FFT/AI voice models.
+struct Psola {
+    sr: f32,
+    inb: Vec<f32>,
+    out: Vec<f32>,
+    t: i64,
+    delay: i64,
+    maxp: f32,
+    period: f32,
+    next_syn: f64,
+    amark: f64,
+    dec: Vec<f32>,
+    diff: Vec<f32>,
+}
+
+impl Psola {
+    fn new(sr: f32) -> Self {
+        let maxp = (sr / 70.0).ceil(); // lowest pitch tracked: 70 Hz
+        let maxl = (maxp / 2.0).ceil() as usize; // detection runs at half rate
+        Self {
+            sr, maxp,
+            inb: vec![0.0; RING as usize],
+            out: vec![0.0; RING as usize],
+            t: 0,
+            delay: (maxp * (1.75 + MAX_FORMANT)) as i64 + 4, // room for peak search + widest grain read
+            period: sr / 100.0,
+            next_syn: 0.0,
+            amark: 0.0,
+            dec: vec![0.0; maxl * 2],
+            diff: vec![0.0; maxl + 1],
+        }
+    }
+
+    fn read(&self, pos: f64) -> f32 {
+        let i = pos.floor();
+        let fr = (pos - i) as f32;
+        let i = i as i64;
+        let a = self.inb[i.rem_euclid(RING) as usize];
+        a + (self.inb[(i + 1).rem_euclid(RING) as usize] - a) * fr
+    }
+
+    /// YIN pitch period in samples over the newest input, None when unvoiced or silent.
+    fn detect(&mut self) -> Option<f32> {
+        let (len, maxl) = (self.dec.len(), self.diff.len() - 1);
+        let minl = (self.sr / 2.0 / 500.0) as usize;
+        for j in 0..len {
+            let p = self.t - 2 * (len - j) as i64;
+            self.dec[j] = 0.5 * (self.inb[p.rem_euclid(RING) as usize] + self.inb[(p + 1).rem_euclid(RING) as usize]);
+        }
+        let d = &self.dec;
+        if d.iter().map(|x| x * x).sum::<f32>() / (len as f32) < 1e-6 {
+            return None;
+        }
+        let w = len - maxl;
+        let mut run = 0.0;
+        self.diff[0] = 1.0;
+        for tau in 1..=maxl {
+            let s: f32 = (0..w).map(|j| (d[j] - d[j + tau]).powi(2)).sum();
+            run += s;
+            self.diff[tau] = if run > 0.0 { s * tau as f32 / run } else { 1.0 };
+        }
+        // First dip near the deepest one: avoids locking onto formant ringing or octave errors.
+        let best = self.diff[minl..maxl].iter().cloned().fold(f32::MAX, f32::min);
+        if best > 0.35 {
+            return None;
+        }
+        let mut tau = (minl..maxl).find(|&t| self.diff[t] < best + 0.03)?;
+        while tau + 1 < maxl && self.diff[tau + 1] < self.diff[tau] {
+            tau += 1;
+        }
+        let (a, b, c) = (self.diff[tau - 1], self.diff[tau], self.diff[tau + 1]);
+        let den = a - 2.0 * b + c;
+        let off = if den.abs() > 1e-9 { (0.5 * (a - c) / den).clamp(-1.0, 1.0) } else { 0.0 };
+        Some(2.0 * (tau as f32 + off))
+    }
+
+    fn process(&mut self, x: f32, ratio: f32, formant: f32) -> f32 {
+        let (ratio, formant) = (ratio.clamp(0.25, 4.0), formant.clamp(0.5, MAX_FORMANT) as f64);
+        self.inb[self.t.rem_euclid(RING) as usize] = x;
+        self.t += 1;
+        if self.t % (self.sr / 100.0) as i64 == 0 {
+            self.period = self.detect().unwrap_or(self.sr / 100.0);
+        }
+        let o = self.t - 1 - self.delay; // time of the sample leaving now
+        let gain = 1.0 / ratio.max(1.0); // grains overlap `ratio` times when shifting up
+        while self.next_syn <= (o as f64) + self.maxp as f64 + 1.0 {
+            let (c, tp) = (self.next_syn, self.period as f64);
+            while self.amark + tp / 2.0 < c {
+                // Next mark one period on, snapped to the strongest peak nearby so grains centre on voice pulses.
+                let guess = (self.amark + tp) as i64;
+                let r = (tp / 4.0) as i64;
+                self.amark = (guess - r..=guess + r)
+                    .max_by(|&a, &b| self.inb[a.rem_euclid(RING) as usize].abs().total_cmp(&self.inb[b.rem_euclid(RING) as usize].abs()))
+                    .unwrap() as f64;
+            }
+            for j in (c - tp).ceil() as i64..=(c + tp).floor() as i64 {
+                let k = j as f64 - c;
+                let w = 0.5 + 0.5 * (PI64 * k / tp).cos();
+                self.out[j.rem_euclid(RING) as usize] += w as f32 * self.read(self.amark + k * formant) * gain;
+            }
+            self.next_syn += tp / ratio as f64;
+        }
+        let i = o.rem_euclid(RING) as usize;
+        std::mem::take(&mut self.out[i])
+    }
+}
+
+/// Mono effect chain: pitch/formant (+wobble), ring mod, drive, echo, EQ, then bad-mic stage.
 pub struct Effects {
     sr: f32,
-    win: f32,
-    buf: Vec<f32>,
-    w: usize,
-    ph: f32,
+    psola: Psola,
     lfo: f32,
     hp: Biquad,
     lp: Biquad,
+    bell: Biquad,
     osc: f32,
     echo: Vec<f32>,
     ew: usize,
@@ -99,12 +234,11 @@ pub struct Effects {
 
 impl Effects {
     pub fn new(sr: f32) -> Self {
-        let win = (sr * 0.043).round(); // ~43 ms grain
         Self {
-            sr, win,
-            buf: vec![0.0; win as usize * 2],
-            w: 0, ph: 0.0, lfo: 0.0,
-            hp: Biquad::default(), lp: Biquad::default(),
+            sr,
+            psola: Psola::new(sr),
+            lfo: 0.0,
+            hp: Biquad::default(), lp: Biquad::default(), bell: Biquad::default(),
             osc: 0.0,
             echo: vec![0.0; (sr * 0.25) as usize],
             ew: 0,
@@ -122,20 +256,9 @@ impl Effects {
     }
 
     pub fn process(&mut self, x: f32, p: &Params) -> f32 {
-        // Pitch: two taps sweep through a delay line, crossfaded with sin² windows (Doppler method).
         self.lfo = (self.lfo + 5.5 / self.sr) % 1.0;
         let ratio = p.pitch * (1.0 + p.wobble * (2.0 * PI * self.lfo).sin());
-        let n = self.buf.len();
-        self.buf[self.w] = x;
-        self.ph = (self.ph + (1.0 - ratio) / self.win + 1.0).rem_euclid(1.0);
-        let mut y = 0.0;
-        for off in [0.0, 0.5] {
-            let f = (self.ph + off) % 1.0;
-            let pos = (self.w as f32 - f * self.win + n as f32) % n as f32;
-            let (i, fr) = (pos as usize % n, pos.fract());
-            y += (self.buf[i] * (1.0 - fr) + self.buf[(i + 1) % n] * fr) * (PI * f).sin().powi(2);
-        }
-        self.w = (self.w + 1) % n;
+        let mut y = self.psola.process(x, ratio, p.formant);
 
         self.osc = (self.osc + p.robot_hz / self.sr) % 1.0;
         y *= 1.0 - p.robot + p.robot * (2.0 * PI * self.osc).sin();
@@ -150,8 +273,11 @@ impl Effects {
         self.ew = (self.ew + 1) % self.echo.len();
         y += d * p.echo;
 
-        y = self.hp.run(y, p.lowcut, self.sr, true);
-        y = self.lp.run(y, p.highcut, self.sr, false);
+        if p.tone_db != 0.0 {
+            y = self.bell.run(y, BELL, p.tone_hz, p.tone_db, self.sr);
+        }
+        y = self.hp.run(y, HIGHPASS, p.lowcut, 0.0, self.sr);
+        y = self.lp.run(y, LOWPASS, p.highcut, 0.0, self.sr);
 
         // Bad mic: low sample rate, few bits, hiss, connection dropouts.
         if self.hold_n == 0 { self.held = y; }
@@ -178,52 +304,84 @@ impl Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const SR: f32 = 48000.0;
 
-    /// Strongest frequency (1 Hz steps) of a 440 Hz sine run through the chain.
-    fn peak_hz(params: Params) -> f32 {
-        let sr = 48000.0;
-        let mut fx = Effects::new(sr);
-        let out: Vec<f32> = (0..48000).map(|i| fx.process((2.0 * PI * 440.0 * i as f32 / sr).sin(), &params)).collect();
-        let d = &out[12000..];
-        (100..1000)
-            .map(|f| {
-                let (mut re, mut im) = (0.0f64, 0.0f64);
-                for (i, &s) in d.iter().enumerate() {
-                    let a = 2.0 * std::f64::consts::PI * f as f64 * i as f64 / sr as f64;
-                    re += s as f64 * a.cos();
-                    im += s as f64 * a.sin();
-                }
-                (f as f32, re * re + im * im)
+    fn run(params: Params, src: impl Fn(usize) -> f32) -> Vec<f32> {
+        let mut fx = Effects::new(SR);
+        let out: Vec<f32> = (0..48000).map(|i| fx.process(src(i), &params)).collect();
+        out[12000..].to_vec()
+    }
+
+    fn mag(d: &[f32], f: f32) -> f64 {
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (i, &s) in d.iter().enumerate() {
+            let a = 2.0 * PI64 * f as f64 * i as f64 / SR as f64;
+            re += s as f64 * a.cos();
+            im += s as f64 * a.sin();
+        }
+        re * re + im * im
+    }
+
+    fn rms(d: &[f32]) -> f32 {
+        (d.iter().map(|x| x * x).sum::<f32>() / d.len() as f32).sqrt()
+    }
+
+    /// Vowel-like test signal: impulse train at `f0` through a 1 kHz resonance.
+    /// `r` sets resonance width: 0.995 narrow, 0.97 wide like a real vowel.
+    fn buzz(f0: f32, r: f32) -> Vec<f32> {
+        let mut y = [0.0f32; 2];
+        let (w, step) = (2.0 * PI * 1000.0 / SR, (SR / f0) as usize);
+        (0..48000)
+            .map(|i| {
+                let v = if i % step == 0 { 0.01 } else { 0.0 } + 2.0 * r * w.cos() * y[0] - r * r * y[1];
+                y = [v, y[0]];
+                v
             })
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .unwrap()
-            .0
+            .collect()
     }
 
     #[test]
     fn pitch_shift_hits_target() {
-        // Crossfaded taps put symmetric sidebands ~10-25 Hz around the target, so allow 6%.
-        for ratio in [0.5, 0.65, 1.0, 1.5, 2.0] {
-            let hz = peak_hz(Params { pitch: ratio, ..N });
-            assert!((hz - 440.0 * ratio).abs() <= 440.0 * ratio * 0.06, "ratio {ratio}: {hz} Hz");
+        let src = buzz(200.0, 0.97);
+        for ratio in [0.5, 0.62, 1.0, 1.65, 2.0] {
+            let d = run(Params { pitch: ratio, ..N }, |i| src[i]);
+            // Output harmonics must sit on the new pitch grid, not between its lines.
+            let f = 200.0 * ratio;
+            let on: f64 = (1..10).map(|k| mag(&d, k as f32 * f)).sum();
+            let off: f64 = (1..10).map(|k| mag(&d, (k as f32 + 0.5) * f)).sum();
+            assert!(on > off * 10.0, "ratio {ratio}: not periodic at {f} Hz ({on:.0} vs {off:.0})");
+            let level = rms(&d) / rms(&src[12000..]);
+            assert!((0.5..1.6).contains(&level), "ratio {ratio}: level {level}");
+        }
+    }
+
+    /// 100 Hz buzz through a 1 kHz resonance, like a vowel. Formant shift must move the
+    /// loudest harmonic while harmonics stay on the (unchanged) pitch grid.
+    #[test]
+    fn formant_moves_independently_of_pitch() {
+        let src = buzz(100.0, 0.995);
+        for (formant, want) in [(1.0, 1000.0), (1.3, 1300.0), (0.8, 800.0)] {
+            let d = run(Params { formant, ..N }, |i| src[i]);
+            let loudest = (2..30).map(|h| h as f32 * 100.0).max_by(|&a, &b| mag(&d, a).total_cmp(&mag(&d, b))).unwrap();
+            assert!((loudest - want).abs() <= 100.0, "formant {formant}: loudest harmonic {loudest} Hz");
+            let on_grid = mag(&d, 500.0) + mag(&d, 600.0);
+            let off_grid = mag(&d, 550.0) + mag(&d, 650.0);
+            assert!(on_grid > off_grid * 10.0, "formant {formant}: pitch grid lost");
         }
     }
 
     #[test]
     fn presets_stay_bounded() {
         for (_, name, params) in PRESETS {
-            let mut fx = Effects::new(48000.0);
-            for i in 0..48000 {
-                let y = fx.process((i as f32 * 0.05).sin() * 0.8, &params);
-                assert!(y.is_finite() && y.abs() < 4.0, "{name} blew up: {y}");
-            }
+            let d = run(params, |i| (i as f32 * 0.05).sin() * 0.8);
+            assert!(d.iter().all(|y| y.is_finite() && y.abs() < 4.0), "{name} blew up");
         }
     }
 
     #[test]
     fn bad_mic_crushes_and_drops() {
         let p = Params { bits: 3.0, dropout: 1.0, ..N };
-        let mut fx = Effects::new(48000.0);
+        let mut fx = Effects::new(SR);
         let out: Vec<f32> = (0..96000).map(|i| fx.process((i as f32 * 0.01).sin() * 0.8, &p)).collect();
         let mut levels: Vec<i32> = out.iter().map(|y| (y * 1000.0) as i32).collect();
         levels.sort();

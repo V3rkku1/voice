@@ -43,7 +43,7 @@ pub fn check() -> Result<Option<Release>, String> {
         .as_array()
         .into_iter()
         .flatten()
-        .find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(".exe")))
+        .find(|a| a["name"] == "voice.exe") // not the installer
         .and_then(|a| a["browser_download_url"].as_str());
     Ok(match url {
         Some(u) if newer(tag, env!("CARGO_PKG_VERSION")) => Some(Release { version: tag.into(), url: u.into() }),

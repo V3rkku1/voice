@@ -15,7 +15,7 @@ use update::Release;
 const ACCENT: Color32 = Color32::from_rgb(139, 92, 246);
 const LIVE: Color32 = Color32::from_rgb(34, 197, 94);
 const CABLE: &str = "CABLE Input";
-const GROUPS: [&str; 3] = ["Fun", "Bad mic", "Characters"];
+const GROUPS: [&str; 4] = ["Realistic", "Fun", "Bad mic", "Characters"];
 
 #[derive(serde::Serialize, serde::Deserialize, Default)]
 struct Saved {
@@ -337,12 +337,16 @@ impl eframe::App for App {
                 });
                 egui::CollapsingHeader::new("🎚 Fine tune").show(ui, |ui| {
                     ui.add(egui::Slider::new(&mut p.pitch, 0.5..=2.0).text("Pitch"));
+                    ui.add(egui::Slider::new(&mut p.formant, 0.5..=1.8).text("Voice size (formant)"))
+                        .on_hover_text("Below 1 = bigger/deeper throat, above 1 = smaller. Move with pitch for realistic gender change.");
                     ui.add(egui::Slider::new(&mut p.robot, 0.0..=1.0).text("Robot"));
                     ui.add(egui::Slider::new(&mut p.robot_hz, 10.0..=200.0).text("Robot speed"));
                     ui.add(egui::Slider::new(&mut p.echo, 0.0..=0.8).text("Echo"));
                     ui.add(egui::Slider::new(&mut p.drive, 0.0..=100.0).text("Distortion"));
                     ui.add(egui::Slider::new(&mut p.lowcut, 20.0..=1500.0).logarithmic(true).text("Low cut Hz"));
                     ui.add(egui::Slider::new(&mut p.highcut, 1000.0..=20000.0).logarithmic(true).text("High cut Hz"));
+                    ui.add(egui::Slider::new(&mut p.tone_hz, 80.0..=6000.0).logarithmic(true).text("Tone Hz"));
+                    ui.add(egui::Slider::new(&mut p.tone_db, -12.0..=12.0).text("Tone boost dB"));
                     ui.add(egui::Slider::new(&mut p.wobble, 0.0..=0.1).text("Wobble"));
                     ui.add(egui::Slider::new(&mut p.hold, 1.0..=16.0).text("Low sample rate"));
                     ui.add(egui::Slider::new(&mut p.bits, 0.0..=12.0).text("Bit crush (0 = off)"));
@@ -382,7 +386,7 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([480.0, 660.0]).with_min_inner_size([420.0, 480.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([480.0, 720.0]).with_min_inner_size([420.0, 480.0]),
         ..Default::default()
     };
     let r = eframe::run_native("Voice Changer", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))));
