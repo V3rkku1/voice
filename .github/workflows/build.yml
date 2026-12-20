@@ -17,8 +17,11 @@ jobs:
       - run: cargo build --release
       - name: AI voice on DirectML
         run: |
-          Get-ChildItem target/release/DirectML.dll # ort's copy-dylibs puts it next to voice.exe
-          Copy-Item target/release/DirectML.dll target/release/deps/ -Force # so the test exe finds it like voice.exe does
+          # ort's copy-dylibs leaves a symlink into its download cache: swap in the real file for the installer
+          $real = (Get-Item target/release/DirectML.dll).Target
+          Remove-Item target/release/DirectML.dll
+          Copy-Item $real target/release/DirectML.dll
+          Copy-Item $real target/release/deps/DirectML.dll # so the test exe finds it like voice.exe does
           cargo test --release ai:: -- --nocapture
       - name: Build installer
         run: |
