@@ -218,7 +218,7 @@ impl App {
     fn cable_index(&self) -> Option<usize> {
         // prefer the stereo endpoint over "CABLE In 16 Ch"
         let pos = |f: fn(&str) -> bool| self.outputs.iter().position(|n| f(n));
-        pos(|n| health::is_cable(n) && !n.contains("16 Ch")).or_else(|| pos(health::is_cable))
+        pos(|n| health::is_cable(n) && !n.to_lowercase().contains("16 ch")).or_else(|| pos(health::is_cable))
     }
 
     fn toggle(&mut self) {

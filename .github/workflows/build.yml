@@ -37,6 +37,12 @@ jobs:
         timeout-minutes: 10
         run: |
           Set-Service Audiosrv -StartupType Automatic; Start-Service Audiosrv
+          # runner blocks mic access by default (users get the app's "Windows is blocking the mic" fix)
+          foreach ($k in 'HKLM:', 'HKCU:') {
+            $m = "$k\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+            New-Item "$m\NonPackaged" -Force | Out-Null
+            Set-ItemProperty $m Value Allow; Set-ItemProperty "$m\NonPackaged" Value Allow
+          }
           $p = Start-Process target/release/voice.exe -ArgumentList '--install-cable' -Wait -PassThru -RedirectStandardError err.txt
           "exit code $($p.ExitCode): $(Get-Content err.txt)"
           Get-PnpDevice -Class AudioEndpoint | Format-Table -AutoSize FriendlyName, Status

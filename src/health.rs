@@ -46,7 +46,9 @@ pub fn diagnose(f: &Facts) -> Vec<Problem> {
     let mut v = vec![];
     let mut add = |warn: bool, text: &str, fix: Option<Fix>| v.push(Problem { warn, text: text.into(), fix });
     let to_cable = is_cable(&f.output);
-    if !f.error.is_empty() {
+    if f.error.contains("-2147024891") { // E_ACCESSDENIED: mic privacy (message text is localized)
+        add(true, "Windows is blocking the mic. Turn on \"Let desktop apps access your microphone\", then press Start.", Some(Fix::OpenPrivacy));
+    } else if !f.error.is_empty() {
         add(true, &format!("Audio error: {}", f.error), Some(Fix::Restart));
     }
     if f.live && f.stalled {
@@ -110,6 +112,8 @@ mod tests {
         assert_eq!(fixes(&Facts { floor_db: -40.0, ..healthy() }), vec![Some(Fix::AutoTune)]);
         assert!(fixes(&Facts { floor_db: -40.0, gate_on: true, ..healthy() }).is_empty());
         assert_eq!(fixes(&Facts { monitor: None, ..healthy() }), vec![Some(Fix::EnableMonitor)]);
+        let blocked = "Failed to initialize audio client: Access is denied. (os error -2147024891)";
+        assert_eq!(fixes(&Facts { error: blocked.into(), ..healthy() }), vec![Some(Fix::OpenPrivacy)]);
         assert!(diagnose(&Facts { output: "Speakers (VB-Audio Virtual Cable)".into(), ..healthy() }).is_empty());
         assert_eq!(fixes(&Facts { output: "Speakers (Realtek)".into(), monitor: None, cable_installed: false, ..healthy() }), vec![None, Some(Fix::InstallCable)]);
     }
