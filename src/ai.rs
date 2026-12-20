@@ -72,8 +72,10 @@ pub fn start(dir: &Path, voice: &str) -> Live {
     Live { tx, out, status }
 }
 
-/// GPU (DirectML) session when it works, else CPU. Returns whether the GPU is used.
-fn session(env: &ort::environment::Environment, path: &Path) -> Result<(Session, bool), Box<dyn Error>> {
+/// GPU (DirectML) session when it works, else CPU. Also says which one runs, and why not the GPU.
+fn session(env: &ort::environment::Environment, path: &Path) -> Result<(Session, String), Box<dyn Error>> {
+    #[allow(unused_mut)]
+    let mut device = "CPU".to_string();
     // DirectML.dll is delay-loaded (.cargo/config.toml): only touch the GPU path when the installer put it next to the exe.
     #[cfg(windows)]
     if std::env::current_exe().is_ok_and(|e| e.with_file_name("DirectML.dll").exists()) {
@@ -84,11 +86,12 @@ fn session(env: &ort::environment::Environment, path: &Path) -> Result<(Session,
                 .with_execution_providers([ort::ep::DirectML::default().build().error_on_failure()])?
                 .commit_from_file(path)?)
         };
-        if let Ok(s) = gpu() {
-            return Ok((s, true));
+        match gpu() {
+            Ok(s) => return Ok((s, "GPU".into())),
+            Err(e) => device = format!("CPU (GPU failed: {e})"),
         }
     }
-    Ok((Session::builder(env)?.commit_from_file(path)?, false))
+    Ok((Session::builder(env)?.commit_from_file(path)?, device))
 }
 
 struct Models {
@@ -183,7 +186,7 @@ impl Resample {
 
 fn worker(dir: &Path, voice: &str, rx: Receiver<Msg>, out: &Mutex<VecDeque<f32>>, status: &Mutex<String>) -> Result<(), Box<dyn Error>> {
     let env = ort::init().build()?;
-    let (voice_model, gpu) = session(&env, &dir.join(format!("{voice}.onnx")))?;
+    let (voice_model, device) = session(&env, &dir.join(format!("{voice}.onnx")))?;
     let dim = voice_model.inputs().iter().find(|i| i.name() == "phone").and_then(|i| i.dtype().tensor_shape()?.last().copied());
     let enc_file = ENCODERS[(dim == Some(256)) as usize];
     let enc_path = dir.join(enc_file);
@@ -194,7 +197,6 @@ fn worker(dir: &Path, voice: &str, rx: Receiver<Msg>, out: &Mutex<VecDeque<f32>>
     let applio = voice_model.inputs().iter().any(|i| i.name() == "nsff0");
     let names = if applio { ["nsff0", "sid", "noise"] } else { ["pitchf", "ds", "rnd"] };
     let mut m = Models { enc, voice_model, names, rng: 0x9E37_79B9, diff: vec![0.0; SR / 70 + 1] };
-    let device = if gpu { "GPU" } else { "CPU" };
     *status.lock().unwrap() = format!("AI voice running on {device}");
 
     let (mut down, mut up) = (Resample::new(), Resample::new());
