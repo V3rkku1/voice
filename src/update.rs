@@ -13,12 +13,7 @@ pub struct Release {
 }
 
 fn curl() -> Command {
-    let mut c = Command::new("curl");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash
-    }
+    let mut c = crate::system::hidden("curl");
     c.args(["-fsSL", "-A", "voice-updater"]);
     c
 }

@@ -23,6 +23,7 @@ CloseApplications=yes
 
 [Tasks]
 Name: desktopicon; Description: "Create a desktop shortcut"
+Name: vbcable; Description: "Install VB-Audio Virtual Cable (free, needed for Discord/games). Downloaded from vb-audio.com; installing means you accept its license."; Flags: unchecked
 
 [Files]
 Source: "target\release\voice.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -32,8 +33,8 @@ Name: "{autoprograms}\Voice Changer"; Filename: "{app}\voice.exe"
 Name: "{autodesktop}\Voice Changer"; Filename: "{app}\voice.exe"; Tasks: desktopicon
 
 [Run]
+Filename: "{app}\voice.exe"; Parameters: "--install-cable"; StatusMsg: "Installing virtual cable... click Yes on the Windows prompt."; Tasks: vbcable; Flags: waituntilterminated
 Filename: "{app}\voice.exe"; Description: "Start Voice Changer"; Flags: nowait postinstall skipifsilent
-Filename: "https://vb-audio.com/Cable/"; Description: "Open VB-Audio Virtual Cable download (needed for Discord/games)"; Flags: shellexec postinstall skipifsilent unchecked
 
 [UninstallDelete]
 Type: files; Name: "{app}\voice.old"

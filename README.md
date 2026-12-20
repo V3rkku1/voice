@@ -5,19 +5,18 @@ Live voice changer for Windows, written in Rust.
 ## Install
 
 1. Download `VoiceChangerSetup.exe` from [Releases](../../releases/latest) and run it. No admin rights needed. If Windows SmartScreen warns, click **More info → Run anyway** (not code-signed).
-2. Pick your microphone and output, press **Start**, choose a voice:
-   - **Realistic**: woman, man, girl, boy, old woman, old man, deep host, soft woman. Pitch and voice size (formants) shift separately, so it doesn't sound like a chipmunk.
-   - **Fun**: chipmunk, deep, robot, alien, monster, cave, underwater.
-   - **Bad mic**: cheap mic, potato mic, phone, walkie-talkie, laggy, radio, megaphone, too loud.
-   - **Characters**: cartoon-style voices (sponge, duck, dark lord, trailer guy, butler bot, gremlin, villain, ghost, demon, zombie, fairy, giant). These are style-alikes, not copies of real actors' voices.
+2. Tick **Install VB-Audio Virtual Cable** if you want your voice in Discord/games (or do it later in the app with one click).
+3. The app opens on **Setup**: pick your mic, press **Send my voice to Discord / games**, then **Done**.
+4. In Discord / your game: Settings → Voice → Input device → **CABLE Output**.
 
-Settings are remembered. The app checks for updates on start and shows an **Update now** button when a new release exists.
+## Features
 
-## Use in Discord / games
-
-1. Install the free [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) and restart your PC.
-2. In the app press ↻, then **Use in Discord / games**.
-3. In Discord or the game, choose **CABLE Output** as your microphone.
+- ~60 voices in 6 groups: **Realistic** (woman, man, girl, boy, teens, old, baritone…), **Characters** (cartoon-style sponge, duck, mouse, dark lord, trailer guy, narrator, superhero, pirate, ghost, fairy…), **Creatures** (demon, dragon, orc, goblin, troll, werewolf, vampire, alien, insect…), **Fun**, **Places** (bathroom, hall, church, stadium, cave, space station…), **Bad mic** (cheap, potato, phone, walkie-talkie, laggy, radio, megaphone…). Character voices are style-alikes, not copies of real actors.
+- Realistic gender change: pitch and voice size (formants) move separately.
+- Search, **Fine tune** sliders, and **My voices** to save your own.
+- One-click virtual cable install, "hear yourself" monitor, mic boost, noise gate, output volume.
+- Global hotkeys (work in games): **Ctrl+Alt+V** effect on/off, **Ctrl+Alt+← / →** previous/next voice.
+- Remembers settings, can open with Windows, auto-updates from GitHub Releases.
 
 ## Release a new version
 
