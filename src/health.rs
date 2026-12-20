@@ -32,15 +32,20 @@ pub struct Facts {
     pub cable_installed: bool,
 }
 
+/// VB-Cable's playback side. Newer Windows names it "Speakers (VB-Audio Virtual Cable)", not "CABLE Input".
+pub fn is_cable(name: &str) -> bool {
+    name.contains("CABLE Input") || name.contains("VB-Audio Virtual Cable") && !name.contains("CABLE Output")
+}
+
 fn speakers(name: &str) -> bool {
     let n = name.to_lowercase();
-    n.contains("speaker") && !n.contains("headphone") && !n.contains("headset")
+    n.contains("speaker") && !n.contains("headphone") && !n.contains("headset") && !is_cable(name)
 }
 
 pub fn diagnose(f: &Facts) -> Vec<Problem> {
     let mut v = vec![];
     let mut add = |warn: bool, text: &str, fix: Option<Fix>| v.push(Problem { warn, text: text.into(), fix });
-    let to_cable = f.output.contains("CABLE");
+    let to_cable = is_cable(&f.output);
     if !f.error.is_empty() {
         add(true, &format!("Audio error: {}", f.error), Some(Fix::Restart));
     }
@@ -105,6 +110,7 @@ mod tests {
         assert_eq!(fixes(&Facts { floor_db: -40.0, ..healthy() }), vec![Some(Fix::AutoTune)]);
         assert!(fixes(&Facts { floor_db: -40.0, gate_on: true, ..healthy() }).is_empty());
         assert_eq!(fixes(&Facts { monitor: None, ..healthy() }), vec![Some(Fix::EnableMonitor)]);
+        assert!(diagnose(&Facts { output: "Speakers (VB-Audio Virtual Cable)".into(), ..healthy() }).is_empty());
         assert_eq!(fixes(&Facts { output: "Speakers (Realtek)".into(), monitor: None, cable_installed: false, ..healthy() }), vec![None, Some(Fix::InstallCable)]);
     }
 

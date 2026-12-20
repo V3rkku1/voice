@@ -27,7 +27,6 @@ const BG: Color32 = Color32::from_rgb(15, 15, 21);
 const PANEL: Color32 = Color32::from_rgb(22, 22, 31);
 const CARD: Color32 = Color32::from_rgb(30, 30, 42);
 const MUTED: Color32 = Color32::from_rgb(150, 150, 170);
-const CABLE: &str = "CABLE Input";
 const MINE: &str = "⭐ My voices";
 const AUTOTUNE_SECS: f32 = 5.0;
 
@@ -217,7 +216,9 @@ impl App {
     }
 
     fn cable_index(&self) -> Option<usize> {
-        self.outputs.iter().position(|n| n.contains(CABLE))
+        // prefer the stereo endpoint over "CABLE In 16 Ch"
+        let pos = |f: fn(&str) -> bool| self.outputs.iter().position(|n| f(n));
+        pos(|n| health::is_cable(n) && !n.contains("16 Ch")).or_else(|| pos(health::is_cable))
     }
 
     fn toggle(&mut self) {

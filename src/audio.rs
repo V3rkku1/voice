@@ -271,7 +271,9 @@ mod tests {
     #[ignore] // needs VB-Cable; CI installs it on Windows and runs this with --ignored
     fn cable_loopback_records_what_was_played() {
         let find = |list: Vec<String>, n: &str| list.into_iter().find(|d| d.contains(n)).unwrap_or_else(|| panic!("no {n} device"));
-        let (cable_in, cable_out) = (find(outputs(), "CABLE Input"), find(inputs(), "CABLE Output"));
+        println!("outputs {:?}\ninputs {:?}", outputs(), inputs());
+        let cable_in = outputs().into_iter().find(|n| crate::health::is_cable(n) && !n.contains("16 Ch")).expect("no cable output");
+        let cable_out = find(inputs(), "CABLE Output");
         let shared = Shared { p: Params::default(), preset: 0, mic: Mic::default(), volume: 0.0, bypass: true, monitor: 0.0, favs: [None; 9] };
         let links = Links { shared: Arc::new(Mutex::new(shared)), level: Default::default(), stats: Default::default(), lab: Default::default(), error: Default::default() };
         // volume 0: the engine's own output also goes to CABLE Input and must not feed back
