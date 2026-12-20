@@ -129,6 +129,7 @@ struct App {
     /// Voice the add-ons sit on; removing an add-on restores its fields from here.
     /// shortcut: hotkey voice changes do not update it, so an add-on removed after one restores the older voice's fields; move hotkeys into App if that bites.
     base: Params,
+    mix: (usize, usize, f32), // indexes into all_voices() and the blend amount
     hotkeys: Option<GlobalHotKeyManager>,
     meter: f32,
     autotune: Option<Instant>,
@@ -190,6 +191,7 @@ impl App {
             import: String::new(),
             setup_done: saved.setup_done,
             base: saved.base.unwrap_or(saved.params),
+            mix: (PRESETS.iter().position(|x| x.1 == "Woman").unwrap_or(0), PRESETS.iter().position(|x| x.1 == "Robot").unwrap_or(0), 0.0),
             hotkeys: None,
             meter: 0.0,
             autotune: None,
@@ -332,12 +334,13 @@ impl App {
         let gain = 10f32.powf((-20.0 - st.max_raw_db) / 20.0).clamp(0.25, 8.0);
         let g = 20.0 * gain.log10();
         let noise = st.min_raw_db + g;
-        let gate = if noise < -65.0 { -80.0 } else { (noise + 8.0).min(st.max_raw_db + g - 15.0).clamp(-80.0, -30.0) };
+        // Noise cancel already removes room noise; a gate on top would only chop quiet words.
+        let gate = if noise < -65.0 || s.mic.denoise > 0.0 { -80.0 } else { (noise + 8.0).min(st.max_raw_db + g - 15.0).clamp(-80.0, -30.0) };
         s.mic.gain = gain;
         s.mic.gate_db = gate;
         self.autotune_msg = format!(
             "Done: mic boost ×{gain:.1}, noise gate {}.",
-            if gate <= -80.0 { "off (your room is quiet)".to_string() } else { format!("{gate:.0} dB") }
+            if s.mic.denoise > 0.0 { "off (noise cancel handles room noise)".to_string() } else if gate <= -80.0 { "off (your room is quiet)".to_string() } else { format!("{gate:.0} dB") }
         );
     }
 
@@ -347,10 +350,12 @@ impl App {
             live: self.engine.is_some(),
             secs_live: self.live_since.elapsed().as_secs_f32(),
             stalled: st.last.is_some_and(|t| t.elapsed() > Duration::from_millis(1500)),
-            recent_db: st.recent_db,
+            talk_db: st.talk_db,
+            raw_floor_db: st.raw_floor_db,
             floor_db: st.floor_db,
             clips: st.clips,
             gate_on: s.mic.gate_db > -80.0,
+            noise_cancel: s.mic.denoise > 0.0,
             error: self.links.error.lock().unwrap().clone(),
             output: name_of(&self.outputs, self.output),
             monitor: self.monitor_on.then(|| name_of(&self.outputs, self.monitor_dev)),
@@ -365,6 +370,7 @@ impl App {
             Fix::LowerGain => s.mic.gain = (s.mic.gain * 0.6).max(0.1),
             Fix::OpenPrivacy => system::open("ms-settings:privacy-microphone"),
             Fix::EnableMonitor => self.set_monitor(true),
+            Fix::NoiseCancel => s.mic.denoise = 1.0,
             Fix::InstallCable => {
                 self.page = Page::Setup;
                 if *self.cable.lock().unwrap() != Cable::Installing {
@@ -559,7 +565,7 @@ fn icon_label(ui: &mut egui::Ui, icon: Icon, text: &str, color: Color32) -> egui
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
         icons::paint(ui.painter(), rect, icon, color);
-        ui.label(RichText::new(text).color(color))
+        ui.add(egui::Label::new(RichText::new(text).color(color)).wrap())
     })
     .inner
 }
@@ -690,15 +696,14 @@ fn level_meter(ui: &mut egui::Ui, db: f32, live: bool) {
 impl App {
     /// Display name, icon and color of the voice that's on now.
     fn current(&self, p: &Params) -> (String, Icon, Color32) {
-        if let Some(x) = PRESETS.iter().find(|x| x.2 == *p) {
-            return (x.1.to_string(), icons::for_group(x.0), group_color(x.0));
-        }
-        if let Some(x) = self.custom.iter().find(|x| x.1 == *p) {
-            return (x.0.clone(), Icon::Star, ACCENT_LIGHT);
+        if let Some(x) = self.known(p) {
+            return x;
         }
         // A voice plus add-ons, e.g. "Woman + Echo + Bad mic".
+        let Some((mut name, icon, color)) = self.known(&self.base) else {
+            return ("Custom".into(), Icon::Sliders, MUTED);
+        };
         let mut with = self.base;
-        let mut name = self.current_base_name();
         for (n, a) in ADDONS {
             if dsp::addon_on(p, a) && !dsp::addon_on(&self.base, a) {
                 dsp::set_addon(&mut with, a, true, &self.base);
@@ -706,17 +711,26 @@ impl App {
             }
         }
         with.mix = p.mix;
-        match (with == *p, PRESETS.iter().find(|x| x.2 == self.base)) {
-            (true, Some(x)) => (name, icons::for_group(x.0), group_color(x.0)),
-            (true, None) => (name, Icon::Star, ACCENT_LIGHT),
-            _ => ("Custom".into(), Icon::Sliders, MUTED),
-        }
+        if with == *p { (name, icon, color) } else { ("Custom".into(), Icon::Sliders, MUTED) }
     }
 
-    fn current_base_name(&self) -> String {
-        PRESETS.iter().find(|x| x.2 == self.base).map(|x| x.1.to_string())
-            .or_else(|| self.custom.iter().find(|x| x.1 == self.base).map(|x| x.0.clone()))
-            .unwrap_or_else(|| "Custom".into())
+    /// Name, icon and color of a preset, saved voice or the current mix of two voices.
+    fn known(&self, p: &Params) -> Option<(String, Icon, Color32)> {
+        if let Some(x) = PRESETS.iter().find(|x| x.2 == *p) {
+            return Some((x.1.to_string(), icons::for_group(x.0), group_color(x.0)));
+        }
+        if let Some(x) = self.custom.iter().find(|x| x.1 == *p) {
+            return Some((x.0.clone(), Icon::Star, ACCENT_LIGHT));
+        }
+        let all = self.all_voices();
+        let (a, b, t) = self.mix;
+        let (x, y) = (all.get(a)?, all.get(b)?);
+        (dsp::blend(&x.1, &y.1, t) == *p).then(|| (format!("{} + {} mix", x.0, y.0), Icon::Sliders, ACCENT_LIGHT))
+    }
+
+    /// Every preset, then My voices: the lists to mix from.
+    fn all_voices(&self) -> Vec<(String, Params)> {
+        PRESETS.iter().map(|x| (x.1.to_string(), x.2)).chain(self.custom.iter().cloned()).collect()
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui, s: &mut Shared, live: bool, problems: &[Problem]) {
@@ -864,6 +878,7 @@ impl App {
                 Fix::OpenPrivacy => (f, Icon::Lock, "Open mic privacy"),
                 Fix::EnableMonitor => (f, Icon::Headphones, "Hear myself"),
                 Fix::InstallCable => (f, Icon::Download, "Install cable"),
+                Fix::NoiseCancel => (f, Icon::Sparkle, "Turn on noise cancel"),
             });
             egui::Sides::new().shrink_left().show(
                 ui,
@@ -1012,6 +1027,24 @@ impl App {
     fn tune_page(&mut self, ui: &mut egui::Ui, s: &mut Shared) {
         page_title(ui, "Fine tune", &format!("Adjusting: {}", self.current(&s.p).0));
         egui::ScrollArea::vertical().show(ui, |ui| {
+            card(ui, "Mix two voices", |ui| {
+                let all = self.all_voices();
+                let (mut a, mut b, mut t) = self.mix;
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - 40.0) / 2.0;
+                    egui::ComboBox::from_id_salt("mix_a").width(w).height(320.0).truncate().show_index(ui, &mut a, all.len(), |i| all[i].0.clone());
+                    ui.label(RichText::new("+").color(MUTED));
+                    egui::ComboBox::from_id_salt("mix_b").width(w).height(320.0).truncate().show_index(ui, &mut b, all.len(), |i| all[i].0.clone());
+                });
+                slider(ui, &mut t, 0.0..=1.0, "Mix", "Left = all of the first voice, right = all of the second.");
+                if (a, b, t) != self.mix {
+                    self.mix = (a, b, t);
+                    s.p = dsp::blend(&all[a].1, &all[b].1, t);
+                    self.base = s.p;
+                    s.bypass = false;
+                }
+                note(ui, "Example: Woman + Robot at 30% = a woman with a slight robot edge. Save it below to keep it.");
+            });
             let p = &mut s.p;
             ui.columns(2, |c| {
                 card(&mut c[0], "Voice", |ui| {
@@ -1110,7 +1143,7 @@ impl App {
                     for (name, m) in MIC_PRESETS {
                         let on = (m.lowcut, m.bass, m.presence, m.air, m.comp) == (s.mic.lowcut, s.mic.bass, s.mic.presence, s.mic.air, s.mic.comp);
                         if btn_sized(ui, None, name, Look::Chip(on), None, 13.0).clicked() {
-                            s.mic = Mic { gain: s.mic.gain, gate_db: s.mic.gate_db, ..*m };
+                            s.mic = Mic { gain: s.mic.gain, gate_db: s.mic.gate_db, denoise: s.mic.denoise, ..*m };
                         }
                     }
                 });
@@ -1118,6 +1151,13 @@ impl App {
 
             ui.columns(2, |c| {
                 card(&mut c[0], "Volume & noise", |ui| {
+                    let mut on = s.mic.denoise > 0.0;
+                    if toggle(ui, &mut on, "Noise cancel (AI)").on_hover_text("Removes fans, keyboard, traffic and hum. Adds 10 ms delay.").changed() {
+                        s.mic.denoise = if on { 1.0 } else { 0.0 };
+                    }
+                    if on {
+                        slider(ui, &mut s.mic.denoise, 0.05..=1.0, "Noise cancel", "Lower it if your voice sounds watery.");
+                    }
                     slider(ui, &mut s.mic.gain, 0.0..=8.0, "Mic boost", "Raise if your voice is quiet.");
                     slider(ui, &mut s.mic.gate_db, -80.0..=-20.0, "Noise gate dB", "Mutes background noise between words. -80 = off.");
                     log_slider(ui, &mut s.mic.lowcut, 20.0..=300.0, "Rumble cut Hz");
@@ -1128,7 +1168,7 @@ impl App {
                     slider(ui, &mut s.mic.presence, -12.0..=12.0, "Presence dB", "Clarity: makes words easier to understand.");
                     slider(ui, &mut s.mic.air, -12.0..=12.0, "Air dB", "Sparkle and crispness.");
                     if btn(ui, Some(Icon::Refresh), "Reset mic", Look::Ghost).clicked() {
-                        s.mic = Mic { gain: s.mic.gain, gate_db: s.mic.gate_db, ..Mic::default() };
+                        s.mic = Mic { gain: s.mic.gain, gate_db: s.mic.gate_db, denoise: s.mic.denoise, ..Mic::default() };
                     }
                 });
             });

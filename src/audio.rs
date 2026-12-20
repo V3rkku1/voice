@@ -30,11 +30,13 @@ pub struct Stats {
     pub clips: f32,
     pub min_raw_db: f32, // since reset: for auto-tune, before mic boost
     pub max_raw_db: f32,
+    pub talk_db: f32,      // loudest speech lately, after boost but before gate/noise cancel: decays slowly
+    pub raw_floor_db: f32, // background noise at the same point
 }
 
 impl Default for Stats {
     fn default() -> Self {
-        Self { last: None, level_db: -100.0, recent_db: -100.0, floor_db: -60.0, clips: 0.0, min_raw_db: 0.0, max_raw_db: -100.0 }
+        Self { last: None, level_db: -100.0, recent_db: -100.0, floor_db: -60.0, clips: 0.0, min_raw_db: 0.0, max_raw_db: -100.0, talk_db: -100.0, raw_floor_db: -60.0 }
     }
 }
 
@@ -167,6 +169,9 @@ pub fn start(input: &str, output: &str, monitor: Option<&str>, l: &Links) -> Res
             st.clips = st.clips * 0.98 + clipped as f32;
             st.min_raw_db = st.min_raw_db.min(raw_db);
             st.max_raw_db = st.max_raw_db.max(raw_db);
+            let (talk, secs) = (raw_db + db(s.mic.gain), n / sr as f32);
+            st.talk_db = talk.max(st.talk_db - 0.3 * secs); // falls 0.3 dB/s: pauses don't count as "quiet"
+            st.raw_floor_db = if talk < st.raw_floor_db { talk } else { st.raw_floor_db + 0.2 * secs };
         },
         move |e| report(&err, e),
         None,

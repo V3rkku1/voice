@@ -1,5 +1,7 @@
 use std::f32::consts::PI;
 use std::f64::consts::PI as PI64;
+use nnnoiseless::DenoiseState;
+use std::collections::VecDeque;
 
 #[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)] // settings saved by older versions still load
@@ -375,33 +377,88 @@ pub struct Mic {
     pub presence: f32,
     pub air: f32,
     pub comp: f32,
+    pub denoise: f32, // RNNoise noise cancel amount, 0 = off
 }
 
 impl Default for Mic {
     fn default() -> Self {
-        Self { gain: 1.0, gate_db: -80.0, lowcut: 80.0, bass: 0.0, presence: 0.0, air: 0.0, comp: 0.3 }
+        Self { gain: 1.0, gate_db: -80.0, lowcut: 80.0, bass: 0.0, presence: 0.0, air: 0.0, comp: 0.3, denoise: 1.0 }
     }
 }
 
 pub const MIC_PRESETS: &[(&str, Mic)] = &[
-    ("Natural", Mic { gain: 1.0, gate_db: -80.0, lowcut: 80.0, bass: 0.0, presence: 0.0, air: 0.0, comp: 0.3 }),
-    ("Broadcast", Mic { gain: 1.0, gate_db: -80.0, lowcut: 90.0, bass: 3.0, presence: 3.0, air: 2.0, comp: 0.7 }),
-    ("Bright", Mic { gain: 1.0, gate_db: -80.0, lowcut: 120.0, bass: -1.0, presence: 4.0, air: 5.0, comp: 0.4 }),
-    ("Warm", Mic { gain: 1.0, gate_db: -80.0, lowcut: 60.0, bass: 4.0, presence: 1.0, air: -2.0, comp: 0.4 }),
-    ("Cheap headset fix", Mic { gain: 1.0, gate_db: -80.0, lowcut: 150.0, bass: 5.0, presence: -2.0, air: 3.0, comp: 0.6 }),
+    ("Natural", Mic { gain: 1.0, gate_db: -80.0, lowcut: 80.0, bass: 0.0, presence: 0.0, air: 0.0, comp: 0.3, denoise: 1.0 }),
+    ("Broadcast", Mic { gain: 1.0, gate_db: -80.0, lowcut: 90.0, bass: 3.0, presence: 3.0, air: 2.0, comp: 0.7, denoise: 1.0 }),
+    ("Bright", Mic { gain: 1.0, gate_db: -80.0, lowcut: 120.0, bass: -1.0, presence: 4.0, air: 5.0, comp: 0.4, denoise: 1.0 }),
+    ("Warm", Mic { gain: 1.0, gate_db: -80.0, lowcut: 60.0, bass: 4.0, presence: 1.0, air: -2.0, comp: 0.4, denoise: 1.0 }),
+    ("Cheap headset fix", Mic { gain: 1.0, gate_db: -80.0, lowcut: 150.0, bass: 5.0, presence: -2.0, air: 3.0, comp: 0.6, denoise: 1.0 }),
 ];
 
-/// Gain -> rumble cut -> noise gate -> 3-band EQ -> compressor.
-pub struct MicChain { sr: f32, hp: Biquad, bass: Biquad, pres: Biquad, air: Biquad, gate: Gate, env: f32 }
+/// Gain -> noise cancel -> rumble cut -> noise gate -> 3-band EQ -> compressor.
+pub struct MicChain {
+    sr: f32,
+    hp: Biquad,
+    bass: Biquad,
+    pres: Biquad,
+    air: Biquad,
+    gate: Gate,
+    env: f32,
+    ns: Option<Box<DenoiseState<'static>>>,
+    ns_in: Vec<f32>,
+    ns_out: VecDeque<f32>,
+}
 
 impl MicChain {
     pub fn new(sr: f32) -> Self {
-        Self { sr, hp: Biquad::default(), bass: Biquad::default(), pres: Biquad::default(), air: Biquad::default(), gate: Gate::default(), env: 0.0 }
+        Self {
+            sr,
+            hp: Biquad::default(),
+            bass: Biquad::default(),
+            pres: Biquad::default(),
+            air: Biquad::default(),
+            gate: Gate::default(),
+            env: 0.0,
+            ns: None,
+            ns_in: Vec::with_capacity(DenoiseState::FRAME_SIZE),
+            ns_out: VecDeque::new(),
+        }
+    }
+
+    /// RNNoise works on 10 ms frames, so this adds 10 ms delay while on.
+    // shortcut: RNNoise is trained on 48 kHz; at 44.1 kHz it runs as-is and works a little worse. Resample if users report it.
+    fn denoise(&mut self, x: f32, amount: f32) -> f32 {
+        const F: usize = DenoiseState::FRAME_SIZE;
+        if self.ns.is_none() {
+            self.ns = Some(DenoiseState::new());
+            self.ns_out = std::iter::repeat_n(0.0, F).collect();
+        }
+        self.ns_in.push(x);
+        if self.ns_in.len() == F {
+            let (mut input, mut out) = ([0f32; F], [0f32; F]);
+            for (d, s) in input.iter_mut().zip(&self.ns_in) {
+                *d = s * 32768.0; // RNNoise expects 16-bit sample range
+            }
+            if let Some(ns) = self.ns.as_mut() {
+                ns.process_frame(&mut out, &input);
+            }
+            for (o, i) in out.iter().zip(&self.ns_in) {
+                self.ns_out.push_back(o / 32768.0 * amount + i * (1.0 - amount));
+            }
+            self.ns_in.clear();
+        }
+        self.ns_out.pop_front().unwrap_or(0.0)
     }
 
     pub fn process(&mut self, x: f32, m: &Mic) -> f32 {
         let sr = self.sr;
-        let mut y = self.hp.run(x * m.gain, HIGHPASS, m.lowcut.max(20.0), 0.0, sr);
+        let mut y = x * m.gain;
+        if m.denoise > 0.0 {
+            y = self.denoise(y, m.denoise.min(1.0));
+        } else if self.ns.is_some() {
+            (self.ns, self.ns_out) = (None, VecDeque::new());
+            self.ns_in.clear();
+        }
+        y = self.hp.run(y, HIGHPASS, m.lowcut.max(20.0), 0.0, sr);
         let threshold = if m.gate_db <= -80.0 { 0.0 } else { 10f32.powf(m.gate_db / 20.0) };
         y = self.gate.run(y, threshold, sr);
         if m.bass != 0.0 { y = self.bass.run(y, LOWSHELF, 150.0, m.bass, sr); }
@@ -459,6 +516,23 @@ pub fn set_addon(p: &mut Params, a: &Params, on: bool, base: &Params) {
         }
     }
     *p = serde_json::from_value(serde_json::Value::Object(pm)).unwrap_or(*p);
+}
+
+/// Mix two voices: `t` = 0 is all `a`, 1 is all `b`. Ratios and frequencies blend on a log scale,
+/// so Woman (pitch 1.65) + Man (0.62) at 50% lands near your own voice, not above it.
+pub fn blend(a: &Params, b: &Params, t: f32) -> Params {
+    const LOG: &[&str] = &["pitch", "formant", "robot_hz", "tone_hz", "lowcut", "highcut", "hold"];
+    let (am, bm) = (fields(a), fields(b));
+    let t = t.clamp(0.0, 1.0) as f64;
+    let mixed = am
+        .iter()
+        .map(|(k, av)| {
+            let (x, y) = (av.as_f64().unwrap_or(0.0), bm[k].as_f64().unwrap_or(0.0));
+            let v = if LOG.contains(&k.as_str()) && x > 0.0 && y > 0.0 { (x.ln() * (1.0 - t) + y.ln() * t).exp() } else { x * (1.0 - t) + y * t };
+            (k.clone(), serde_json::json!(v))
+        })
+        .collect();
+    serde_json::from_value(serde_json::Value::Object(mixed)).unwrap_or(*a)
 }
 
 /// Share code for a voice: paste it into another copy of the app.
@@ -710,7 +784,7 @@ mod tests {
             let out: Vec<f32> = (0..24000).map(|i| c.process((2.0 * PI * f * i as f32 / SR).sin() * 0.1, &m)).collect();
             20.0 * (rms(&out[12000..]) / (0.1 / 2f32.sqrt())).log10()
         };
-        let flat = Mic { comp: 0.0, lowcut: 20.0, ..Mic::default() };
+        let flat = Mic { comp: 0.0, lowcut: 20.0, denoise: 0.0, ..Mic::default() };
         assert!(tone(1000.0, flat).abs() < 0.5);
         assert!((tone(60.0, Mic { bass: 6.0, ..flat }) - 6.0).abs() < 1.0);
         assert!((tone(16000.0, Mic { air: 6.0, ..flat }) - 6.0).abs() < 1.0);
@@ -722,7 +796,7 @@ mod tests {
     fn compressor_evens_out_loud_and_quiet() {
         let level = |amp: f32, comp: f32| {
             let mut c = MicChain::new(SR);
-            let m = Mic { comp, ..Mic::default() };
+            let m = Mic { comp, denoise: 0.0, ..Mic::default() };
             let out: Vec<f32> = (0..24000).map(|i| c.process((i as f32 * 0.05).sin() * amp, &m)).collect();
             rms(&out[12000..])
         };
@@ -735,6 +809,38 @@ mod tests {
     fn limiter_caps_peaks_and_leaves_normal_audio() {
         assert_eq!(limit(0.5), 0.5);
         assert!(limit(5.0) <= 1.0 && limit(-5.0) >= -1.0 && limit(0.95) > 0.9);
+    }
+
+    #[test]
+    fn noise_cancel_removes_hiss() {
+        let mut chain = MicChain::new(48000.0);
+        let m = Mic { comp: 0.0, ..Mic::default() };
+        let mut seed = 1u32;
+        let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
+        let (mut input, mut out) = (vec![], vec![]);
+        for _ in 0..48000 {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let x = (seed as f32 / u32::MAX as f32 - 0.5) * 0.1;
+            input.push(x);
+            out.push(chain.process(x, &m));
+        }
+        let drop = 20.0 * (rms(&out[24000..]) / rms(&input[24000..])).log10();
+        assert!(drop < -12.0, "noise only dropped {drop:.1} dB");
+    }
+
+    #[test]
+    fn blend_mixes_two_voices() {
+        let voice = |n: &str| PRESETS.iter().find(|x| x.1 == n).unwrap().2;
+        let (woman, man, robot) = (voice("Woman"), voice("Man"), voice("Robot"));
+        assert_eq!(blend(&woman, &man, 0.0), woman);
+        let full = blend(&woman, &man, 1.0);
+        assert!((full.pitch - man.pitch).abs() < 1e-4 && (full.formant - man.formant).abs() < 1e-4);
+        let half = blend(&woman, &man, 0.5);
+        assert!((half.pitch - (woman.pitch * man.pitch).sqrt()).abs() < 1e-3, "log blend, got {}", half.pitch);
+        let r = blend(&woman, &robot, 0.5);
+        assert!((r.robot - 0.5).abs() < 1e-4 && r.pitch > 1.2, "half robot keeps some woman pitch");
     }
 
     #[test]
