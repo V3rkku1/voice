@@ -1,7 +1,7 @@
 use std::f32::consts::PI;
 use std::f64::consts::PI as PI64;
 
-#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)] // settings saved by older versions still load
 pub struct Params {
     pub pitch: f32,
@@ -22,15 +22,16 @@ pub struct Params {
     pub bits: f32,
     pub noise: f32,
     pub dropout: f32,
+    pub mix: f32,
 }
 
 const N: Params = Params {
     pitch: 1.0, formant: 1.0, wobble: 0.0, robot: 0.0, robot_hz: 50.0, echo: 0.0, chorus: 0.0, reverb: 0.0, room: 0.5, drive: 0.0,
     tone_hz: 1000.0, tone_db: 0.0, lowcut: 20.0, highcut: 20000.0,
-    hold: 1.0, bits: 0.0, noise: 0.0, dropout: 0.0,
+    hold: 1.0, bits: 0.0, noise: 0.0, dropout: 0.0, mix: 1.0,
 };
 
-pub const GROUPS: [&str; 6] = ["Realistic", "Characters", "Creatures", "Fun", "Places", "Bad mic"];
+pub const GROUPS: &[&str] = &["Realistic", "Characters", "Anime", "Gaming", "Movie & TV", "Creatures", "Sci-fi", "Fun", "Holiday", "Places", "Retro", "Bad mic"];
 
 /// (group, "emoji name", params). Character presets are generic style-alikes, not copies of real voices.
 pub const PRESETS: &[(&str, &str, Params)] = &[
@@ -58,6 +59,61 @@ pub const PRESETS: &[(&str, &str, Params)] = &[
     ("Characters", "☠ Pirate", Params { pitch: 0.85, formant: 0.92, drive: 20.0, wobble: 0.01, tone_hz: 300.0, tone_db: 4.0, ..N }),
     ("Characters", "👻 Ghost", Params { pitch: 1.1, formant: 1.05, wobble: 0.04, reverb: 0.6, room: 0.9, highcut: 5000.0, ..N }),
     ("Characters", "✨ Fairy", Params { pitch: 1.6, formant: 1.5, chorus: 0.5, reverb: 0.3, room: 0.6, highcut: 12000.0, ..N }),
+    ("Anime", "🍖 Anime hero", Params { pitch: 1.15, formant: 1.08, drive: 5.0, tone_hz: 2500.0, tone_db: 4.0, ..N }),
+    ("Anime", "🔥 Fire-fist brother", Params { pitch: 0.95, formant: 0.98, drive: 8.0, tone_hz: 200.0, tone_db: 3.0, reverb: 0.1, room: 0.3, ..N }),
+    ("Anime", "🗡 Swordsman", Params { pitch: 0.75, formant: 0.88, tone_hz: 150.0, tone_db: 4.0, ..N }),
+    ("Anime", "🌸 Kawaii girl", Params { pitch: 1.95, formant: 1.35, tone_hz: 3500.0, tone_db: 3.0, ..N }),
+    ("Anime", "😤 Tsundere", Params { pitch: 1.7, formant: 1.25, drive: 5.0, ..N }),
+    ("Anime", "🧓 Sensei", Params { pitch: 0.8, formant: 0.9, wobble: 0.01, reverb: 0.15, room: 0.4, ..N }),
+    ("Anime", "😎 Cool rival", Params { pitch: 0.9, formant: 0.95, tone_hz: 3000.0, tone_db: -2.0, highcut: 9000.0, ..N }),
+    ("Anime", "👑 Demon king", Params { pitch: 0.55, formant: 0.65, drive: 25.0, reverb: 0.4, room: 0.9, ..N }),
+    ("Anime", "🐾 Mascot", Params { pitch: 2.0, formant: 1.8, tone_hz: 2500.0, tone_db: 5.0, ..N }),
+    ("Anime", "📺 Episode narrator", Params { pitch: 0.9, formant: 0.95, reverb: 0.2, room: 0.5, tone_hz: 120.0, tone_db: 4.0, ..N }),
+    ("Gaming", "🎯 Tactical duelist", Params { pitch: 1.6, formant: 1.2, tone_hz: 3000.0, tone_db: 2.0, lowcut: 150.0, ..N }),
+    ("Gaming", "🛡 Calm sentinel", Params { pitch: 0.85, formant: 0.93, reverb: 0.1, room: 0.2, ..N }),
+    ("Gaming", "🧪 Toxic controller", Params { pitch: 0.8, formant: 0.85, drive: 20.0, tone_hz: 900.0, tone_db: 4.0, ..N }),
+    ("Gaming", "🎖 CT radio", Params { pitch: 0.9, formant: 0.95, lowcut: 400.0, highcut: 3200.0, drive: 25.0, noise: 0.008, ..N }),
+    ("Gaming", "💣 T radio", Params { pitch: 0.8, formant: 0.9, lowcut: 350.0, highcut: 3000.0, drive: 40.0, noise: 0.012, ..N }),
+    ("Gaming", "📣 Arena announcer", Params { pitch: 0.85, formant: 0.95, reverb: 0.5, room: 0.9, echo: 0.15, drive: 12.0, lowcut: 120.0, ..N }),
+    ("Gaming", "🐲 Raid boss", Params { pitch: 0.45, formant: 0.55, robot: 0.15, robot_hz: 30.0, drive: 50.0, reverb: 0.35, room: 0.8, ..N }),
+    ("Gaming", "🛒 NPC merchant", Params { pitch: 1.1, formant: 1.05, wobble: 0.015, tone_hz: 1200.0, tone_db: 5.0, ..N }),
+    ("Gaming", "🪖 Space marine", Params { pitch: 0.8, formant: 0.88, robot: 0.1, robot_hz: 60.0, drive: 20.0, tone_hz: 1000.0, tone_db: 4.0, lowcut: 200.0, highcut: 6000.0, ..N }),
+    ("Gaming", "💠 Hologram AI", Params { pitch: 1.05, formant: 1.05, chorus: 0.6, robot: 0.2, robot_hz: 100.0, reverb: 0.2, ..N }),
+    ("Gaming", "🕹 8-bit hero", Params { pitch: 1.3, formant: 1.2, hold: 6.0, bits: 5.0, ..N }),
+    ("Gaming", "🧟 Horde mutant", Params { pitch: 0.6, formant: 0.7, wobble: 0.05, drive: 60.0, highcut: 4000.0, ..N }),
+    ("Movie & TV", "🧙 Wizard", Params { pitch: 0.8, formant: 0.9, wobble: 0.015, reverb: 0.3, room: 0.7, ..N }),
+    ("Movie & TV", "🛡 Knight", Params { pitch: 0.85, formant: 0.92, robot: 0.05, robot_hz: 40.0, tone_hz: 1000.0, tone_db: 4.0, reverb: 0.1, ..N }),
+    ("Movie & TV", "🤴 King", Params { pitch: 0.7, formant: 0.85, reverb: 0.35, room: 0.8, tone_hz: 120.0, tone_db: 3.0, ..N }),
+    ("Movie & TV", "👸 Queen", Params { pitch: 1.4, formant: 1.1, reverb: 0.3, room: 0.8, ..N }),
+    ("Movie & TV", "🧹 Witch", Params { pitch: 1.45, formant: 1.2, wobble: 0.03, drive: 20.0, tone_hz: 2500.0, tone_db: 4.0, ..N }),
+    ("Movie & TV", "🕵 Detective", Params { pitch: 0.8, formant: 0.9, drive: 10.0, tone_hz: 200.0, tone_db: 3.0, highcut: 8000.0, ..N }),
+    ("Movie & TV", "🤠 Cowboy", Params { pitch: 0.82, formant: 0.92, drive: 15.0, tone_hz: 300.0, tone_db: 3.0, ..N }),
+    ("Movie & TV", "🔬 Mad scientist", Params { pitch: 1.25, formant: 1.1, wobble: 0.03, drive: 10.0, ..N }),
+    ("Movie & TV", "📰 News anchor", Params { pitch: 0.95, formant: 0.98, tone_hz: 150.0, tone_db: 3.0, reverb: 0.05, room: 0.2, ..N }),
+    ("Movie & TV", "🏈 Sports commentator", Params { drive: 15.0, lowcut: 250.0, highcut: 6000.0, reverb: 0.2, room: 0.8, ..N }),
+    ("Movie & TV", "📯 Drill sergeant", Params { pitch: 0.85, formant: 0.95, drive: 35.0, tone_hz: 1500.0, tone_db: 4.0, ..N }),
+    ("Movie & TV", "✈ Pilot announcement", Params { lowcut: 300.0, highcut: 4000.0, drive: 10.0, noise: 0.004, reverb: 0.15, room: 0.4, ..N }),
+    ("Movie & TV", "🚇 Subway announcer", Params { lowcut: 400.0, highcut: 3500.0, drive: 15.0, reverb: 0.5, room: 0.9, ..N }),
+    ("Movie & TV", "🕶 Anonymous caller", Params { pitch: 0.7, formant: 0.75, robot: 0.1, robot_hz: 30.0, ..N }),
+    ("Sci-fi", "🤖 Android", Params { robot: 0.4, robot_hz: 140.0, chorus: 0.3, ..N }),
+    ("Sci-fi", "🚀 Starship computer", Params { pitch: 1.05, chorus: 0.3, reverb: 0.25, room: 0.6, tone_hz: 2500.0, tone_db: 3.0, highcut: 9000.0, ..N }),
+    ("Sci-fi", "👽 Alien queen", Params { pitch: 1.3, formant: 1.15, robot: 0.2, robot_hz: 80.0, chorus: 0.5, reverb: 0.35, ..N }),
+    ("Sci-fi", "⏳ Time traveler", Params { wobble: 0.05, echo: 0.4, chorus: 0.4, ..N }),
+    ("Sci-fi", "🦾 Mech pilot", Params { robot: 0.1, robot_hz: 50.0, drive: 15.0, lowcut: 300.0, highcut: 5000.0, noise: 0.005, ..N }),
+    ("Sci-fi", "🛸 UFO", Params { pitch: 1.5, formant: 1.4, robot: 0.7, robot_hz: 30.0, echo: 0.3, ..N }),
+    ("Sci-fi", "🌌 Cosmic entity", Params { pitch: 0.5, formant: 0.6, chorus: 0.8, reverb: 0.6, room: 0.95, ..N }),
+    ("Sci-fi", "🔋 Low battery bot", Params { pitch: 0.7, formant: 0.8, robot: 0.8, robot_hz: 25.0, wobble: 0.06, bits: 6.0, ..N }),
+    ("Holiday", "🎅 Santa", Params { pitch: 0.72, formant: 0.85, reverb: 0.15, room: 0.4, tone_hz: 200.0, tone_db: 3.0, ..N }),
+    ("Holiday", "🧝 Elf helper", Params { pitch: 1.7, formant: 1.45, chorus: 0.2, ..N }),
+    ("Holiday", "🎃 Pumpkin", Params { pitch: 0.6, formant: 0.7, wobble: 0.03, drive: 20.0, reverb: 0.4, room: 0.7, ..N }),
+    ("Holiday", "⛄ Snowman", Params { formant: 1.15, tone_hz: 600.0, tone_db: -4.0, highcut: 5000.0, ..N }),
+    ("Holiday", "🐰 Bunny", Params { pitch: 1.85, formant: 1.6, ..N }),
+    ("Retro", "📼 VHS tape", Params { wobble: 0.015, highcut: 6000.0, noise: 0.006, drive: 10.0, ..N }),
+    ("Retro", "🎺 1920s gramophone", Params { lowcut: 600.0, highcut: 3000.0, noise: 0.015, bits: 8.0, wobble: 0.01, ..N }),
+    ("Retro", "📺 Old TV", Params { lowcut: 250.0, highcut: 5000.0, noise: 0.01, drive: 15.0, ..N }),
+    ("Retro", "🎞 Old movie", Params { lowcut: 300.0, highcut: 4500.0, noise: 0.008, wobble: 0.008, ..N }),
+    ("Retro", "🔈 Intercom", Params { lowcut: 500.0, highcut: 3000.0, drive: 30.0, reverb: 0.2, room: 0.3, ..N }),
+    ("Retro", "🍔 Drive-thru speaker", Params { lowcut: 700.0, highcut: 2800.0, drive: 70.0, noise: 0.03, dropout: 0.15, ..N }),
     ("Creatures", "👹 Demon", Params { pitch: 0.5, formant: 0.6, robot: 0.2, robot_hz: 20.0, drive: 70.0, reverb: 0.3, room: 0.8, ..N }),
     ("Creatures", "🐉 Dragon", Params { pitch: 0.45, formant: 0.55, robot: 0.1, robot_hz: 25.0, drive: 60.0, reverb: 0.3, room: 0.8, ..N }),
     ("Creatures", "💀 Zombie", Params { pitch: 0.75, formant: 0.8, wobble: 0.06, drive: 30.0, highcut: 3500.0, ..N }),
@@ -81,6 +137,10 @@ pub const PRESETS: &[(&str, &str, Params)] = &[
     ("Fun", "👾 Monster", Params { pitch: 0.55, formant: 0.6, robot: 0.3, robot_hz: 30.0, echo: 0.1, drive: 40.0, ..N }),
     ("Fun", "🌊 Underwater", Params { wobble: 0.03, echo: 0.3, highcut: 600.0, ..N }),
     ("Fun", "🛰 Space radio", Params { robot: 0.3, robot_hz: 120.0, lowcut: 300.0, highcut: 4000.0, noise: 0.01, reverb: 0.2, ..N }),
+    ("Fun", "🍼 Baby", Params { pitch: 2.0, formant: 1.6, wobble: 0.02, ..N }),
+    ("Fun", "🥴 Dizzy", Params { wobble: 0.1, chorus: 0.3, ..N }),
+    ("Fun", "😰 Nervous", Params { pitch: 1.15, formant: 1.05, wobble: 0.06, ..N }),
+    ("Fun", "😴 Sleepy", Params { pitch: 0.85, formant: 0.95, tone_hz: 3000.0, tone_db: -6.0, highcut: 4000.0, ..N }),
     ("Places", "🛁 Bathroom", Params { reverb: 0.5, room: 0.3, highcut: 9000.0, ..N }),
     ("Places", "🏠 Small room", Params { reverb: 0.3, room: 0.2, ..N }),
     ("Places", "🏛 Hall", Params { reverb: 0.5, room: 0.7, ..N }),
@@ -110,6 +170,8 @@ struct Biquad { key: (u8, f32, f32), b: [f32; 3], a: [f32; 2], x: [f32; 2], y: [
 const LOWPASS: u8 = 1;
 const HIGHPASS: u8 = 2;
 const BELL: u8 = 3;
+const LOWSHELF: u8 = 4;
+const HIGHSHELF: u8 = 5;
 
 impl Biquad {
     fn run(&mut self, x: f32, kind: u8, f: f32, db: f32, sr: f32) -> f32 {
@@ -117,7 +179,17 @@ impl Biquad {
             self.key = (kind, f, db);
             let w = 2.0 * PI * f.min(sr * 0.45) / sr;
             let (c, s) = (w.cos(), w.sin());
-            let (b, a0, a) = if kind == BELL {
+            let (b, a0, a) = if kind == LOWSHELF || kind == HIGHSHELF {
+                // RBJ shelf, slope 1. High shelf = low shelf with the cosine sign flipped.
+                let (g, sg) = (10f32.powf(db / 40.0), if kind == HIGHSHELF { -1.0 } else { 1.0 });
+                let (alpha, cc) = (s / 2.0 * 2f32.sqrt(), sg * c);
+                let k = 2.0 * g.sqrt() * alpha;
+                (
+                    [g * ((g + 1.0) - (g - 1.0) * cc + k), sg * 2.0 * g * ((g - 1.0) - (g + 1.0) * cc), g * ((g + 1.0) - (g - 1.0) * cc - k)],
+                    (g + 1.0) + (g - 1.0) * cc + k,
+                    [sg * -2.0 * ((g - 1.0) + (g + 1.0) * cc), (g + 1.0) + (g - 1.0) * cc - k],
+                )
+            } else if kind == BELL {
                 let (alpha, g) = (s / (2.0 * 1.4), 10f32.powf(db / 40.0));
                 ([1.0 + alpha * g, -2.0 * c, 1.0 - alpha * g], 1.0 + alpha / g, [-2.0 * c, 1.0 - alpha / g])
             } else {
@@ -292,6 +364,77 @@ impl Gate {
     }
 }
 
+/// Mic clean-up settings (apply to every voice).
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Mic {
+    pub gain: f32,
+    pub gate_db: f32,
+    pub lowcut: f32,
+    pub bass: f32,
+    pub presence: f32,
+    pub air: f32,
+    pub comp: f32,
+}
+
+impl Default for Mic {
+    fn default() -> Self {
+        Self { gain: 1.0, gate_db: -80.0, lowcut: 80.0, bass: 0.0, presence: 0.0, air: 0.0, comp: 0.3 }
+    }
+}
+
+pub const MIC_PRESETS: &[(&str, Mic)] = &[
+    ("🌿 Natural", Mic { gain: 1.0, gate_db: -80.0, lowcut: 80.0, bass: 0.0, presence: 0.0, air: 0.0, comp: 0.3 }),
+    ("📻 Broadcast", Mic { gain: 1.0, gate_db: -80.0, lowcut: 90.0, bass: 3.0, presence: 3.0, air: 2.0, comp: 0.7 }),
+    ("✨ Bright", Mic { gain: 1.0, gate_db: -80.0, lowcut: 120.0, bass: -1.0, presence: 4.0, air: 5.0, comp: 0.4 }),
+    ("🔥 Warm", Mic { gain: 1.0, gate_db: -80.0, lowcut: 60.0, bass: 4.0, presence: 1.0, air: -2.0, comp: 0.4 }),
+    ("🎧 Cheap headset fix", Mic { gain: 1.0, gate_db: -80.0, lowcut: 150.0, bass: 5.0, presence: -2.0, air: 3.0, comp: 0.6 }),
+];
+
+/// Gain -> rumble cut -> noise gate -> 3-band EQ -> compressor.
+pub struct MicChain { sr: f32, hp: Biquad, bass: Biquad, pres: Biquad, air: Biquad, gate: Gate, env: f32 }
+
+impl MicChain {
+    pub fn new(sr: f32) -> Self {
+        Self { sr, hp: Biquad::default(), bass: Biquad::default(), pres: Biquad::default(), air: Biquad::default(), gate: Gate::default(), env: 0.0 }
+    }
+
+    pub fn process(&mut self, x: f32, m: &Mic) -> f32 {
+        let sr = self.sr;
+        let mut y = self.hp.run(x * m.gain, HIGHPASS, m.lowcut.max(20.0), 0.0, sr);
+        let threshold = if m.gate_db <= -80.0 { 0.0 } else { 10f32.powf(m.gate_db / 20.0) };
+        y = self.gate.run(y, threshold, sr);
+        if m.bass != 0.0 { y = self.bass.run(y, LOWSHELF, 150.0, m.bass, sr); }
+        if m.presence != 0.0 { y = self.pres.run(y, BELL, 3500.0, m.presence, sr); }
+        if m.air != 0.0 { y = self.air.run(y, HIGHSHELF, 10000.0, m.air, sr); }
+        if m.comp > 0.0 {
+            // Evens out loud and quiet words: fast attack, slow release, auto make-up gain.
+            let a = if y.abs() > self.env { 1.0 / (0.005 * sr) } else { 1.0 / (0.12 * sr) };
+            self.env += (y.abs() - self.env) * a;
+            let level = 20.0 * (self.env + 1e-9).log10();
+            let (thr, ratio) = (-10.0 - 20.0 * m.comp, 1.0 + 5.0 * m.comp);
+            let reduce = (level - thr).max(0.0) * (1.0 - 1.0 / ratio);
+            let makeup = -thr * (1.0 - 1.0 / ratio) * 0.5;
+            y *= 10f32.powf((makeup - reduce) / 20.0);
+        }
+        y
+    }
+}
+
+/// Soft limiter: untouched below 0.9, never above 1.0. Stops harsh clipping in Discord.
+pub fn limit(y: f32) -> f32 {
+    if y.abs() <= 0.9 { y } else { y.signum() * (0.9 + 0.1 * ((y.abs() - 0.9) / 0.1).tanh()) }
+}
+
+/// Share code for a voice: paste it into another copy of the app.
+pub fn to_code(name: &str, p: &Params) -> String {
+    format!("VOICE1:{}", serde_json::to_string(&(name, p)).unwrap_or_default())
+}
+
+pub fn from_code(code: &str) -> Option<(String, Params)> {
+    serde_json::from_str(code.trim().strip_prefix("VOICE1:")?).ok()
+}
+
 /// Mono effect chain: pitch/formant (+wobble), ring mod, drive, echo, EQ, then bad-mic stage.
 pub struct Effects {
     sr: f32,
@@ -312,6 +455,8 @@ pub struct Effects {
     rng: u32,
     gap_left: usize,
     muted: bool,
+    dry: Vec<f32>,
+    dw: usize,
 }
 
 impl Effects {
@@ -330,7 +475,14 @@ impl Effects {
             reverb: Reverb::new(sr),
             held: 0.0, hold_n: 0,
             rng: 0x1234_5678, gap_left: 0, muted: false,
+            dry: vec![0.0; Psola::new(sr).delay as usize + 1], // dry copy delayed to line up with pitch shifter
+            dw: 0,
         }
+    }
+
+    /// Samples of delay the pitch shifter adds.
+    pub fn latency(&self) -> usize {
+        self.dry.len() - 1
     }
 
     /// Uniform in [0, 1). xorshift: plenty for noise and dropout timing.
@@ -345,6 +497,9 @@ impl Effects {
         self.lfo = (self.lfo + 5.5 / self.sr) % 1.0;
         let ratio = p.pitch * (1.0 + p.wobble * (2.0 * PI * self.lfo).sin());
         let mut y = self.psola.process(x, ratio, p.formant);
+        self.dry[self.dw] = x;
+        self.dw = (self.dw + 1) % self.dry.len();
+        let dry = self.dry[self.dw];
 
         self.osc = (self.osc + p.robot_hz / self.sr) % 1.0;
         y *= 1.0 - p.robot + p.robot * (2.0 * PI * self.osc).sin();
@@ -403,7 +558,7 @@ impl Effects {
             self.gap_left -= 1;
             if self.muted { y = 0.0; }
         }
-        y
+        if p.mix < 1.0 { dry + (y - dry) * p.mix.max(0.0) } else { y }
     }
 }
 
@@ -501,6 +656,67 @@ mod tests {
         assert!(rms(&hiss[2400..]) < 1e-4, "hiss leaked");
         let talk: Vec<f32> = (0..4800).map(|i| g.run((i as f32 * 0.05).sin() * 0.3, 0.01, SR)).collect();
         assert!(rms(&talk[480..]) > 0.2, "speech gated");
+    }
+
+    #[test]
+    fn strength_zero_is_clean_delayed_voice() {
+        let p = Params { pitch: 1.8, drive: 50.0, mix: 0.0, ..N };
+        let mut fx = Effects::new(SR);
+        let src: Vec<f32> = (0..9600).map(|i| (i as f32 * 0.03).sin() * 0.5).collect();
+        let out: Vec<f32> = src.iter().map(|&x| fx.process(x, &p)).collect();
+        let d = Psola::new(SR).delay as usize;
+        assert!((d..9600).all(|i| (out[i] - src[i - d]).abs() < 1e-6));
+    }
+
+    #[test]
+    fn mic_eq_shelves_hit_their_gain() {
+        let tone = |f: f32, m: Mic| {
+            let mut c = MicChain::new(SR);
+            let out: Vec<f32> = (0..24000).map(|i| c.process((2.0 * PI * f * i as f32 / SR).sin() * 0.1, &m)).collect();
+            20.0 * (rms(&out[12000..]) / (0.1 / 2f32.sqrt())).log10()
+        };
+        let flat = Mic { comp: 0.0, lowcut: 20.0, ..Mic::default() };
+        assert!(tone(1000.0, flat).abs() < 0.5);
+        assert!((tone(60.0, Mic { bass: 6.0, ..flat }) - 6.0).abs() < 1.0);
+        assert!((tone(16000.0, Mic { air: 6.0, ..flat }) - 6.0).abs() < 1.0);
+        assert!((tone(3500.0, Mic { presence: 6.0, ..flat }) - 6.0).abs() < 1.0);
+        assert!(tone(30.0, Mic { lowcut: 120.0, ..flat }) < -15.0, "rumble not cut");
+    }
+
+    #[test]
+    fn compressor_evens_out_loud_and_quiet() {
+        let level = |amp: f32, comp: f32| {
+            let mut c = MicChain::new(SR);
+            let m = Mic { comp, ..Mic::default() };
+            let out: Vec<f32> = (0..24000).map(|i| c.process((i as f32 * 0.05).sin() * amp, &m)).collect();
+            rms(&out[12000..])
+        };
+        let raw = level(0.5, 0.0) / level(0.05, 0.0);
+        let squashed = level(0.5, 1.0) / level(0.05, 1.0);
+        assert!(squashed < raw * 0.6, "compressor did nothing: {raw} vs {squashed}");
+    }
+
+    #[test]
+    fn limiter_caps_peaks_and_leaves_normal_audio() {
+        assert_eq!(limit(0.5), 0.5);
+        assert!(limit(5.0) <= 1.0 && limit(-5.0) >= -1.0 && limit(0.95) > 0.9);
+    }
+
+    #[test]
+    fn share_code_round_trips() {
+        let p = PRESETS[3].2;
+        assert_eq!(from_code(&to_code("My \"cool\" voice", &p)), Some(("My \"cool\" voice".into(), p)));
+        assert_eq!(from_code("garbage"), None);
+    }
+
+    #[test]
+    fn every_preset_is_in_a_group_and_named_uniquely() {
+        let mut names: Vec<&str> = PRESETS.iter().map(|x| x.1).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), PRESETS.len(), "duplicate preset name");
+        assert!(PRESETS.iter().all(|x| GROUPS.contains(&x.0)), "preset with unknown group");
+        assert!(PRESETS.len() >= 110);
     }
 
     #[test]

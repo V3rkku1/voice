@@ -1,23 +1,52 @@
-// Mic -> gate -> effects -> main output (+ optional "hear myself" monitor output).
+// Mic -> clean-up -> effects -> limiter -> main output (+ optional "hear myself" monitor output).
 // Skipped: lock-free ring buffer, sample-format conversion (WASAPI shared mode is f32).
-use crate::dsp::{Effects, Gate, Params};
+use crate::dsp::{Effects, Mic, MicChain, Params, limit};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::error::Error;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// Live settings the UI and hotkeys change while audio runs.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Shared {
     pub p: Params,
     pub preset: usize,
-    pub gain: f32,
+    pub mic: Mic,
     pub volume: f32,
-    pub gate_db: f32,
     pub bypass: bool,
     pub monitor: f32, // monitor volume; only used when a monitor device is open
+    pub favs: [Option<Params>; 9],
 }
+
+/// Levels measured on the audio thread, read by the UI for meters and problem detection.
+#[derive(Clone, Copy)]
+pub struct Stats {
+    pub last: Option<Instant>,
+    pub level_db: f32,
+    pub recent_db: f32,
+    pub floor_db: f32,
+    pub clips: f32,
+    pub min_raw_db: f32, // since reset: for auto-tune, before mic boost
+    pub max_raw_db: f32,
+}
+
+impl Default for Stats {
+    fn default() -> Self {
+        Self { last: None, level_db: -100.0, recent_db: -100.0, floor_db: -60.0, clips: 0.0, min_raw_db: 0.0, max_raw_db: -100.0 }
+    }
+}
+
+/// Test clip recorder (clean mic sound, before voice effects).
+#[derive(Default)]
+pub struct Lab {
+    pub recording: bool,
+    pub clip: Vec<f32>,
+    pub sr: u32,
+}
+
+pub const MAX_CLIP_SECS: usize = 15;
 
 type Queue = Arc<Mutex<VecDeque<f32>>>;
 
@@ -25,50 +54,67 @@ pub fn device_name(d: &cpal::Device) -> String {
     d.description().map(|x| x.name().to_string()).unwrap_or_else(|_| "?".into())
 }
 
+/// First entry of every device list: follows whatever Windows uses as default.
+pub const SYSTEM_DEFAULT: &str = "System default";
+
+fn names<I: Iterator<Item = cpal::Device>, E>(devs: Result<I, E>) -> Vec<String> {
+    std::iter::once(SYSTEM_DEFAULT.to_string()).chain(devs.into_iter().flatten().map(|d| device_name(&d))).collect()
+}
+
 pub fn inputs() -> Vec<String> {
-    cpal::default_host().input_devices().map(|it| it.map(|d| device_name(&d)).collect()).unwrap_or_default()
+    names(cpal::default_host().input_devices())
 }
 
 pub fn outputs() -> Vec<String> {
-    cpal::default_host().output_devices().map(|it| it.map(|d| device_name(&d)).collect()).unwrap_or_default()
+    names(cpal::default_host().output_devices())
 }
 
-pub fn default_input() -> String {
-    cpal::default_host().default_input_device().map(|d| device_name(&d)).unwrap_or_default()
+fn input_device(name: &str) -> Result<cpal::Device, Box<dyn Error>> {
+    let host = cpal::default_host();
+    let found = if name == SYSTEM_DEFAULT { host.default_input_device() } else { host.input_devices()?.find(|d| device_name(d) == name) };
+    Ok(found.ok_or("Microphone not found. Press ↻ in Setup.")?)
 }
 
-pub fn default_output() -> String {
-    cpal::default_host().default_output_device().map(|d| device_name(&d)).unwrap_or_default()
+fn output_device(name: &str) -> Result<cpal::Device, Box<dyn Error>> {
+    let host = cpal::default_host();
+    let found = if name == SYSTEM_DEFAULT { host.default_output_device() } else { host.output_devices()?.find(|d| device_name(d) == name) };
+    Ok(found.ok_or("Output not found. Press ↻ in Setup.")?)
+}
+
+fn db(x: f32) -> f32 {
+    20.0 * (x + 1e-9).log10()
 }
 
 pub struct Engine {
     _streams: Vec<cpal::Stream>,
 }
 
-pub fn start(
-    input: usize,
-    output: usize,
-    monitor: Option<usize>,
-    shared: Arc<Mutex<Shared>>,
-    level: Arc<AtomicU32>,
-    error: Arc<Mutex<String>>,
-) -> Result<Engine, Box<dyn Error>> {
-    let host = cpal::default_host();
-    let inp = host.input_devices()?.nth(input).ok_or("Microphone not found. Press ↻.")?;
+pub struct Links {
+    pub shared: Arc<Mutex<Shared>>,
+    pub level: Arc<AtomicU32>,
+    pub stats: Arc<Mutex<Stats>>,
+    pub lab: Arc<Mutex<Lab>>,
+    pub error: Arc<Mutex<String>>,
+}
+
+pub fn start(input: &str, output: &str, monitor: Option<&str>, l: &Links) -> Result<Engine, Box<dyn Error>> {
+    let inp = input_device(input)?;
     let ic: cpal::StreamConfig = inp.default_input_config()?.into();
     let (in_ch, sr) = (ic.channels as usize, ic.sample_rate);
     let max_queue = sr as usize / 20; // cap latency at 50 ms
 
     let main_q: Queue = Default::default();
     let mon_q: Option<Queue> = monitor.filter(|&m| m != output).map(|_| Default::default());
-    let mut streams = vec![open_output(output, main_q.clone(), sr, &error)?];
+    let mut streams = vec![open_output(output, main_q.clone(), sr, &l.error)?];
     if let (Some(m), Some(q)) = (monitor, &mon_q) {
-        streams.push(open_output(m, q.clone(), sr, &error)?);
+        streams.push(open_output(m, q.clone(), sr, &l.error)?);
     }
+    l.lab.lock().unwrap().sr = sr;
+    *l.stats.lock().unwrap() = Stats { last: Some(Instant::now()), ..Stats::default() };
 
     let mut fx = Effects::new(sr as f32);
-    let mut gate = Gate::default();
-    let err = error.clone();
+    let mut chain = MicChain::new(sr as f32);
+    let (shared, level, stats, lab, err) = (l.shared.clone(), l.level.clone(), l.stats.clone(), l.lab.clone(), l.error.clone());
     let push = move |q: &Queue, y: f32| {
         let mut q = q.lock().unwrap();
         q.push_back(y);
@@ -80,18 +126,40 @@ pub fn start(
         ic,
         move |data: &[f32], _: &_| {
             let s = *shared.lock().unwrap();
-            let threshold = if s.gate_db <= -80.0 { 0.0 } else { 10f32.powf(s.gate_db / 20.0) };
-            let mut peak = 0f32;
+            let mut lab = lab.lock().unwrap();
+            let (mut peak, mut raw_sum, mut sum, mut clipped) = (0f32, 0f32, 0f32, 0u32);
             for frame in data.chunks(in_ch) {
-                let x = gate.run(frame.iter().sum::<f32>() / in_ch as f32 * s.gain, threshold, sr as f32);
-                let y = if s.bypass { x } else { fx.process(x, &s.p) };
+                let raw = frame.iter().sum::<f32>() / in_ch as f32;
+                if frame.iter().any(|x| x.abs() >= 0.98) || (raw * s.mic.gain).abs() >= 0.98 {
+                    clipped += 1;
+                }
+                raw_sum += raw * raw;
+                let x = chain.process(raw, &s.mic);
+                sum += x * x;
+                if lab.recording {
+                    lab.clip.push(x);
+                    lab.recording = lab.clip.len() < MAX_CLIP_SECS * sr as usize;
+                }
+                let y = limit(if s.bypass { x } else { fx.process(x, &s.p) } * s.volume);
                 peak = peak.max(y.abs());
-                push(&main_q, y * s.volume);
+                push(&main_q, y);
                 if let Some(q) = &mon_q {
-                    push(q, y * s.monitor);
+                    push(q, limit(y * s.monitor));
                 }
             }
+            drop(lab);
             level.store(peak.to_bits(), Ordering::Relaxed);
+
+            let n = (data.len() / in_ch).max(1) as f32;
+            let (raw_db, lvl) = (db((raw_sum / n).sqrt()), db((sum / n).sqrt()));
+            let mut st = stats.lock().unwrap();
+            st.last = Some(Instant::now());
+            st.level_db = lvl;
+            st.recent_db = lvl.max(st.recent_db - 0.05 * n / 480.0); // falls ~5 dB/s
+            st.floor_db = if lvl < st.floor_db { lvl } else { st.floor_db + 0.002 * n / 480.0 }; // creeps up slowly
+            st.clips = st.clips * 0.98 + clipped as f32;
+            st.min_raw_db = st.min_raw_db.min(raw_db);
+            st.max_raw_db = st.max_raw_db.max(raw_db);
         },
         move |e| *err.lock().unwrap() = e.to_string(),
         None,
@@ -101,8 +169,8 @@ pub fn start(
     Ok(Engine { _streams: streams })
 }
 
-fn open_output(index: usize, q: Queue, in_rate: u32, error: &Arc<Mutex<String>>) -> Result<cpal::Stream, Box<dyn Error>> {
-    let out = cpal::default_host().output_devices()?.nth(index).ok_or("Output not found. Press ↻.")?;
+fn open_output(name: &str, q: Queue, in_rate: u32, error: &Arc<Mutex<String>>) -> Result<cpal::Stream, Box<dyn Error>> {
+    let out = output_device(name)?;
     let oc: cpal::StreamConfig = out.default_output_config()?.into();
     let (ch, step) = (oc.channels as usize, in_rate as f64 / oc.sample_rate as f64);
     let mut pos = 0.0f64;
@@ -133,4 +201,68 @@ fn open_output(index: usize, q: Queue, in_rate: u32, error: &Arc<Mutex<String>>)
     )?;
     stream.play()?;
     Ok(stream)
+}
+
+/// Plays a finished clip once on the named output. Keep the stream alive while it plays.
+pub fn play(device: &str, samples: Vec<f32>, sr: u32) -> Result<cpal::Stream, Box<dyn Error>> {
+    open_output(device, Arc::new(Mutex::new(samples.into())), sr, &Arc::new(Mutex::new(String::new())))
+}
+
+/// 16-bit mono PCM WAV file bytes.
+pub fn wav(samples: &[f32], sr: u32) -> Vec<u8> {
+    let data_len = samples.len() as u32 * 2;
+    let mut b = Vec::with_capacity(44 + data_len as usize);
+    for (tag, val) in [("RIFF", 36 + data_len), ("WAVE", 0), ("fmt ", 16)] {
+        b.extend(tag.as_bytes());
+        if tag != "WAVE" {
+            b.extend(val.to_le_bytes());
+        }
+    }
+    b.extend(1u16.to_le_bytes()); // PCM
+    b.extend(1u16.to_le_bytes()); // mono
+    b.extend(sr.to_le_bytes());
+    b.extend((sr * 2).to_le_bytes());
+    b.extend(2u16.to_le_bytes());
+    b.extend(16u16.to_le_bytes());
+    b.extend(b"data");
+    b.extend(data_len.to_le_bytes());
+    for s in samples {
+        b.extend(((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
+    }
+    b
+}
+
+/// Runs a clip through a voice offline, with the pitch shifter's start-up delay trimmed off.
+pub fn render(clip: &[f32], sr: u32, p: &Params) -> Vec<f32> {
+    let mut fx = Effects::new(sr as f32);
+    let delay = fx.latency();
+    clip.iter().chain(std::iter::repeat_n(&0.0, delay)).map(|&x| limit(fx.process(x, p))).skip(delay).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wav_header_is_valid() {
+        let w = wav(&[0.0, 0.5, -0.5, 1.5], 48000);
+        assert_eq!(w.len(), 44 + 8);
+        assert_eq!(&w[0..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(w[4..8].try_into().unwrap()), 36 + 8);
+        assert_eq!(&w[8..16], b"WAVEfmt ");
+        assert_eq!(u32::from_le_bytes(w[24..28].try_into().unwrap()), 48000);
+        assert_eq!(&w[36..40], b"data");
+        assert_eq!(i16::from_le_bytes(w[46..48].try_into().unwrap()), 16383);
+        assert_eq!(i16::from_le_bytes(w[50..52].try_into().unwrap()), 32767); // clamped
+    }
+
+    #[test]
+    fn render_keeps_length_and_timing() {
+        let mut clip = vec![0.0; 4800];
+        clip[1000] = 0.5;
+        let out = render(&clip, 48000, &Params::default());
+        assert_eq!(out.len(), clip.len());
+        let peak = out.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap().0;
+        assert!((peak as i32 - 1000).abs() < 50, "click moved to {peak}");
+    }
 }

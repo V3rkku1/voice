@@ -11,11 +11,14 @@ Live voice changer for Windows, written in Rust.
 
 ## Features
 
-- ~60 voices in 6 groups: **Realistic** (woman, man, girl, boy, teens, old, baritone…), **Characters** (cartoon-style sponge, duck, mouse, dark lord, trailer guy, narrator, superhero, pirate, ghost, fairy…), **Creatures** (demon, dragon, orc, goblin, troll, werewolf, vampire, alien, insect…), **Fun**, **Places** (bathroom, hall, church, stadium, cave, space station…), **Bad mic** (cheap, potato, phone, walkie-talkie, laggy, radio, megaphone…). Character voices are style-alikes, not copies of real actors.
+- ~120 voices in 12 groups: **Realistic**, **Characters**, **Anime** (hero, fire-fist brother, swordsman, kawaii, tsundere, sensei, demon king…), **Gaming** (tactical duelist, CT/T radio, raid boss, hologram AI, 8-bit hero…), **Movie & TV**, **Creatures**, **Sci-fi**, **Fun**, **Holiday**, **Places**, **Retro**, **Bad mic**. Character voices are style-alikes, not copies of real actors or trademarked characters.
 - Realistic gender change: pitch and voice size (formants) move separately.
-- Search, **Fine tune** sliders, and **My voices** to save your own.
-- One-click virtual cable install, "hear yourself" monitor, mic boost, noise gate, output volume.
-- Global hotkeys (work in games): **Ctrl+Alt+V** effect on/off, **Ctrl+Alt+← / →** previous/next voice.
+- **Fine tune** every effect, save to **My voices**, share voices as `VOICE1:` codes (right-click a voice). 🎲 Random voice generator.
+- **My mic**: one-click Auto-tune (sets boost + noise gate), EQ (bass/presence/air), compressor, sound styles (Broadcast, Warm, Headset fix…).
+- **Test & record**: record up to 15 s, play it back with any voice or your real voice, save WAV, preview voices on click.
+- **Check-up**: detects silent/quiet/clipping/noisy mic, wrong output, missing cable, with one-click fixes.
+- One-click virtual cable install, "hear yourself" monitor, output volume, limiter.
+- Global hotkeys (work in games): **Ctrl+Alt+V** effect on/off, **Ctrl+Alt+← / →** previous/next voice, **Ctrl+Alt+1…9** your first 9 saved voices.
 - Remembers settings, can open with Windows, auto-updates from GitHub Releases.
 
 ## Release a new version
@@ -23,7 +26,7 @@ Live voice changer for Windows, written in Rust.
 Bump `version` in `Cargo.toml`, commit, then push a matching tag:
 
 ```
-git tag v0.2.0 && git push origin v0.2.0
+git tag v0.5.0 && git push origin v0.5.0
 ```
 
 GitHub Actions builds `VoiceChangerSetup.exe` + `voice.exe` and publishes the release. Every push also builds both: open the run under the Actions tab and download from **Artifacts**. The auto-updater needs the repo to be public.

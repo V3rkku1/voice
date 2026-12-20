@@ -69,3 +69,16 @@ pub fn set_startup(on: bool) {
         hidden("reg").args(["delete", RUN_KEY, "/v", "VoiceChanger", "/f"]).output()
     };
 }
+
+/// Open a folder, web page or Windows Settings page (e.g. "ms-settings:privacy-microphone").
+pub fn open(target: &str) {
+    let _ = Command::new("explorer").arg(target).spawn();
+}
+
+/// Where test recordings go: Music\Voice Changer.
+pub fn recordings_dir() -> std::path::PathBuf {
+    std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|h| std::path::PathBuf::from(h).join("Music").join("Voice Changer"))
+        .unwrap_or_else(std::env::temp_dir)
+}
