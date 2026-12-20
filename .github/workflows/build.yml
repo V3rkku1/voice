@@ -17,7 +17,12 @@ jobs:
       - run: cargo build --release
       - name: AI voice on DirectML
         run: |
-          Copy-Item target/release/DirectML.dll target/release/deps/ # so the test exe finds it like voice.exe does
+          # ort links ONNX Runtime statically but leaves DirectML.dll in its download cache
+          $dll = Get-ChildItem -Recurse -Filter DirectML.dll target, "$env:LOCALAPPDATA\ort.pyke.io" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $dll) { "DirectML.dll not found"; exit 1 }
+          "using $($dll.FullName)"
+          Copy-Item $dll.FullName target/release/ -Force
+          Copy-Item $dll.FullName target/release/deps/ -Force # so the test exe finds it like voice.exe does
           cargo test --release ai:: -- --nocapture
       - name: Build installer
         run: |
