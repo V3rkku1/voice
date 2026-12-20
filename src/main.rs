@@ -402,7 +402,7 @@ fn hotkeys(shared: Arc<Mutex<Shared>>, ctx: egui::Context) -> Option<GlobalHotKe
 }
 
 fn style(ctx: &egui::Context) {
-    ctx.set_visuals(egui::Visuals::dark());
+    ctx.set_theme(egui::Theme::Dark); // ignore Windows light mode: the colors below are for dark only
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = vec2(8.0, 8.0);
         s.spacing.button_padding = vec2(12.0, 6.0);
