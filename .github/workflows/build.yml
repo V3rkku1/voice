@@ -21,8 +21,11 @@ jobs:
           $real = (Get-Item target/release/DirectML.dll).Target
           Remove-Item target/release/DirectML.dll
           Copy-Item $real target/release/DirectML.dll
-          Copy-Item $real target/release/deps/DirectML.dll # so the test exe finds it like voice.exe does
-          cargo test --release ai:: -- --nocapture
+          # put it next to the test exe too, so the GPU path runs like it does for voice.exe
+          $exe = cargo test --release --no-run --message-format=json | ConvertFrom-Json | Where-Object { $_.executable } | Select-Object -First 1 -ExpandProperty executable
+          Copy-Item $real (Join-Path (Split-Path $exe) DirectML.dll)
+          & $exe ai:: --nocapture
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Build installer
         run: |
           choco install innosetup -y --no-progress
