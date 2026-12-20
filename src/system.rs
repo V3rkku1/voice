@@ -39,6 +39,7 @@ pub fn install_cable() -> Result<(), String> {
     let script = std::env::temp_dir().join("voice-install-cable.ps1");
     std::fs::write(&script, INSTALL_CABLE).map_err(|e| e.to_string())?;
     let out = hidden("powershell")
+        .env_remove("PSModulePath") // PowerShell 7's modules break Windows PowerShell's Expand-Archive when inherited
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&script)
         .output()
