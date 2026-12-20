@@ -48,6 +48,7 @@ pub const PRESETS: &[(&str, &str, Params)] = &[
     ("Realistic", "Deep host", Params { pitch: 0.85, formant: 0.95, tone_hz: 120.0, tone_db: 4.0, drive: 8.0, ..N }),
     ("Realistic", "Soft woman", Params { pitch: 1.55, formant: 1.15, tone_hz: 3000.0, tone_db: -3.0, highcut: 9000.0, ..N }),
     ("Realistic", "Baritone", Params { pitch: 0.7, formant: 0.9, tone_hz: 150.0, tone_db: 2.0, ..N }),
+    ("Realistic", "Bright woman", Params { pitch: 2.0, formant: 1.05, lowcut: 300.0, highcut: 6000.0, tone_hz: 3000.0, tone_db: 2.0, ..N }),
     ("Realistic", "Husky woman", Params { pitch: 1.45, formant: 1.1, drive: 12.0, tone_hz: 400.0, tone_db: 3.0, ..N }),
     ("Characters", "Sponge", Params { pitch: 1.4, formant: 1.25, wobble: 0.01, tone_hz: 1500.0, tone_db: 8.0, lowcut: 200.0, ..N }),
     ("Characters", "Duck", Params { pitch: 1.15, formant: 1.7, robot: 0.2, robot_hz: 60.0, drive: 20.0, tone_hz: 2000.0, tone_db: 10.0, lowcut: 500.0, ..N }),
