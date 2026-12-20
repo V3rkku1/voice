@@ -301,17 +301,25 @@ impl App {
         self.say(if onnx.is_empty() { "Only .onnx voice models can be added".to_string() } else { format!("Added {copied} AI voice file(s)") });
     }
 
-    /// Downloads the speech encoder RVC models need, with Windows' curl.exe.
-    fn download_encoder(&self, ctx: &egui::Context) {
+    /// Downloads (file name to save, URL) pairs into the models folder with Windows' curl.exe, one by one.
+    fn download(&self, ctx: &egui::Context, files: Vec<(String, String)>) {
         let (state, ctx) = (self.ai_dl.clone(), ctx.clone());
-        *state.lock().unwrap() = "Downloading 380 MB… this takes a few minutes.".into();
         std::thread::spawn(move || {
             let dir = ai::dir();
-            let (file, part) = (dir.join(ai::ENCODERS[0]), dir.join("encoder.part"));
-            let ok = std::fs::create_dir_all(&dir).is_ok()
-                && system::hidden("curl").args(["-fsSL", "-o"]).arg(&part).arg(format!("{}{}", ai::ENCODER_URL, ai::ENCODERS[0])).status().is_ok_and(|s| s.success())
-                && std::fs::rename(&part, &file).is_ok();
-            *state.lock().unwrap() = if ok { String::new() } else { "Download failed. Check your internet and try again.".into() };
+            let n = files.len();
+            for (i, (name, url)) in files.into_iter().enumerate() {
+                *state.lock().unwrap() = format!("Downloading {name} ({}/{n})… this takes a few minutes.", i + 1);
+                ctx.request_repaint();
+                let part = dir.join("download.part");
+                let ok = std::fs::create_dir_all(&dir).is_ok()
+                    && system::hidden("curl").args(["-fsSL", "-o"]).arg(&part).arg(&url).status().is_ok_and(|s| s.success())
+                    && std::fs::rename(&part, dir.join(&name)).is_ok();
+                if !ok {
+                    *state.lock().unwrap() = format!("Downloading {name} failed. Check your internet and try again.");
+                    return ctx.request_repaint();
+                }
+            }
+            *state.lock().unwrap() = String::new();
             ctx.request_repaint();
         });
     }
@@ -1078,6 +1086,7 @@ impl App {
         page_title(ui, "AI voices", "Neural voice models (RVC). Runs on your graphics card when it can.");
         ui.ctx().request_repaint_after(Duration::from_millis(500)); // status and download progress
         let dir = ai::dir();
+        self.ai_models = ai::list(&dir); // picks up downloads and files added by hand
         egui::ScrollArea::vertical().show(ui, |ui| {
             card(ui, "", |ui| {
                 step(ui, 1, "Get the speech encoder (once)");
@@ -1087,12 +1096,16 @@ impl App {
                 } else if ai::ENCODERS.iter().any(|e| dir.join(e).exists()) {
                     icon_label(ui, Icon::Check, "Speech encoder ready", LIVE);
                 } else if btn(ui, Some(Icon::Download), "Download speech encoder (380 MB)", Look::Primary(ACCENT)).clicked() {
-                    self.download_encoder(ui.ctx());
+                    self.download(ui.ctx(), vec![(ai::ENCODERS[0].into(), format!("{}{}", ai::ENCODER_URL, ai::ENCODERS[0]))]);
                 }
                 note(ui, "ContentVec from Hugging Face (GPL-3.0). Older v1 models need vec-256-layer-9.onnx in the models folder instead.");
                 ui.add_space(8.0);
                 step(ui, 2, "Add voice models");
                 note(ui, "Drop RVC voice files (.onnx) on this window, or put them in the models folder. Only use voices you have the right to use.");
+                let missing: Vec<(String, String)> = ai::STARTER.iter().filter(|(n, _)| !self.ai_models.iter().any(|m| m == n)).map(|(n, url)| (format!("{n}.onnx"), url.to_string())).collect();
+                if !missing.is_empty() && self.ai_dl.lock().unwrap().is_empty() && btn(ui, Some(Icon::Download), &format!("Get {} starter voices (110 MB each)", missing.len()), Look::Soft).clicked() {
+                    self.download(ui.ctx(), missing);
+                }
                 if btn(ui, Some(Icon::Folder), "Open models folder", Look::Soft).clicked() {
                     let _ = std::fs::create_dir_all(&dir);
                     system::open(&dir.display().to_string());
@@ -1114,9 +1127,6 @@ impl App {
                         }
                     }
                 });
-                if btn(ui, Some(Icon::Refresh), "Refresh list", Look::Ghost).clicked() {
-                    self.ai_models = ai::list(&dir);
-                }
             });
             if !self.ai_voice.is_empty() {
                 card(ui, "Now playing", |ui| {

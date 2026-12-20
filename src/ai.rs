@@ -15,6 +15,12 @@ use std::time::Instant;
 /// Speech encoders RVC models need, downloaded once. v2 models take 768 features, v1 models 256.
 pub const ENCODERS: [&str; 2] = ["vec-768-layer-12.onnx", "vec-256-layer-9.onnx"];
 pub const ENCODER_URL: &str = "https://huggingface.co/NaruseMioShirakana/MoeSS-SUBModel/resolve/main/";
+/// Generic voices offered as a one-click download (Hugging Face ozada/onnx_rvc, MIT). Not bundled: ~110 MB each.
+pub const STARTER: [(&str, &str); 3] = [
+    ("Woman 1", "https://huggingface.co/ozada/onnx_rvc/resolve/main/woman_1.onnx"),
+    ("Woman 2", "https://huggingface.co/ozada/onnx_rvc/resolve/main/woman_2.onnx"),
+    ("Woman 3", "https://huggingface.co/ozada/onnx_rvc/resolve/main/woman_3.onnx"),
+];
 
 const SR: usize = 16000; // model input rate
 const HOP: usize = 160; // one RVC frame = 10 ms
@@ -175,7 +181,7 @@ fn worker(dir: &Path, voice: &str, rx: Receiver<Msg>, out: &Mutex<VecDeque<f32>>
     let enc_file = ENCODERS[(dim == Some(256)) as usize];
     let enc_path = dir.join(enc_file);
     if !enc_path.exists() {
-        return Err(format!("{enc_file} is missing. Press Download speech encoder.").into());
+        return Err(format!("{enc_file} is missing: download it from {ENCODER_URL}{enc_file} into the models folder.").into());
     }
     let (enc, _) = session(&env, &enc_path)?;
     let mut m = Models { enc, voice_model, rng: 0x9E37_79B9, diff: vec![0.0; SR / 70 + 1] };
