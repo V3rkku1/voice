@@ -13,6 +13,8 @@ Live voice changer for Windows, written in Rust.
 
 - ~120 voices in 12 groups: **Realistic**, **Characters**, **Anime** (hero, fire-fist brother, swordsman, kawaii, tsundere, sensei, demon king…), **Gaming** (tactical duelist, CT/T radio, raid boss, hologram AI, 8-bit hero…), **Movie & TV**, **Creatures**, **Sci-fi**, **Fun**, **Holiday**, **Places**, **Retro**, **Bad mic**. Character voices are style-alikes, not copies of real actors or trademarked characters.
 - Realistic gender change: pitch and voice size (formants) move separately.
+- **Add on top**: stack Echo, Big room, Bad mic, Radio, Laggy, Robot or Chorus on any voice (e.g. Woman + Echo + Bad mic), then Save.
+- **Hear myself** switch in the sidebar: off = the voice still goes to Discord/games, you just don't hear it.
 - **Fine tune** every effect, save to **My voices**, share voices as `VOICE1:` codes (right-click a voice). 🎲 Random voice generator.
 - **My mic**: one-click Auto-tune (sets boost + noise gate), EQ (bass/presence/air), compressor, sound styles (Broadcast, Warm, Headset fix…).
 - **Test & record**: record up to 15 s, play it back with any voice or your real voice, save WAV, preview voices on click.

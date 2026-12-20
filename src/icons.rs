@@ -26,6 +26,7 @@ pub enum Icon {
     Speaker,
     Folder,
     Upload,
+    Plus,
     // voice groups
     Person,
     Face,
@@ -182,6 +183,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, c: Color32) {
             d.arc(12.0, 12.0, 8.5, 0.0, 1.75 * PI);
             d.line(&[(18.0, 6.0), (20.5, 8.0)]);
             d.line(&[(20.5, 3.5), (20.5, 8.0), (16.0, 8.0)]);
+        }
+        Icon::Plus => {
+            d.line(&[(12.0, 5.0), (12.0, 19.0)]);
+            d.line(&[(5.0, 12.0), (19.0, 12.0)]);
         }
         Icon::Check => d.line(&[(4.5, 12.5), (9.5, 17.5), (19.5, 6.5)]),
         Icon::Warning => {

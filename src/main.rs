@@ -8,7 +8,7 @@ mod system;
 mod update;
 
 use audio::{Engine, Links, Shared, Stats};
-use dsp::{GROUPS, MIC_PRESETS, Mic, PRESETS, Params};
+use dsp::{ADDONS, GROUPS, MIC_PRESETS, Mic, PRESETS, Params};
 use eframe::egui::{self, Color32, FontFamily, FontId, Rect, RichText, Sense, Stroke, StrokeKind, TextFormat, Vec2, Widget, pos2, text::LayoutJob, vec2};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -54,6 +54,7 @@ struct Saved {
     preview: bool,
     custom: Vec<(String, Params)>,
     setup_done: bool,
+    base: Option<Params>,
 }
 
 impl Default for Saved {
@@ -72,6 +73,7 @@ impl Default for Saved {
             preview: true,
             custom: vec![],
             setup_done: false,
+            base: None,
         }
     }
 }
@@ -124,6 +126,9 @@ struct App {
     new_name: String,
     import: String,
     setup_done: bool,
+    /// Voice the add-ons sit on; removing an add-on restores its fields from here.
+    /// shortcut: hotkey voice changes do not update it, so an add-on removed after one restores the older voice's fields; move hotkeys into App if that bites.
+    base: Params,
     hotkeys: Option<GlobalHotKeyManager>,
     meter: f32,
     autotune: Option<Instant>,
@@ -184,6 +189,7 @@ impl App {
             new_name: String::new(),
             import: String::new(),
             setup_done: saved.setup_done,
+            base: saved.base.unwrap_or(saved.params),
             hotkeys: None,
             meter: 0.0,
             autotune: None,
@@ -249,6 +255,14 @@ impl App {
     fn restart(&mut self) {
         self.engine = None;
         self.toggle();
+    }
+
+    /// "Hear myself": also play the changed voice on the headphones device.
+    fn set_monitor(&mut self, on: bool) {
+        self.monitor_on = on;
+        if self.engine.is_some() {
+            self.restart();
+        }
     }
 
     fn ensure_live(&mut self) {
@@ -350,12 +364,7 @@ impl App {
             Fix::AutoTune => self.start_autotune(),
             Fix::LowerGain => s.mic.gain = (s.mic.gain * 0.6).max(0.1),
             Fix::OpenPrivacy => system::open("ms-settings:privacy-microphone"),
-            Fix::EnableMonitor => {
-                self.monitor_on = true;
-                if self.engine.is_some() {
-                    self.restart();
-                }
-            }
+            Fix::EnableMonitor => self.set_monitor(true),
             Fix::InstallCable => {
                 self.page = Page::Setup;
                 if *self.cable.lock().unwrap() != Cable::Installing {
@@ -684,10 +693,30 @@ impl App {
         if let Some(x) = PRESETS.iter().find(|x| x.2 == *p) {
             return (x.1.to_string(), icons::for_group(x.0), group_color(x.0));
         }
-        match self.custom.iter().find(|x| x.1 == *p) {
-            Some(x) => (x.0.clone(), Icon::Star, ACCENT_LIGHT),
-            None => ("Custom".into(), Icon::Sliders, MUTED),
+        if let Some(x) = self.custom.iter().find(|x| x.1 == *p) {
+            return (x.0.clone(), Icon::Star, ACCENT_LIGHT);
         }
+        // A voice plus add-ons, e.g. "Woman + Echo + Bad mic".
+        let mut with = self.base;
+        let mut name = self.current_base_name();
+        for (n, a) in ADDONS {
+            if dsp::addon_on(p, a) && !dsp::addon_on(&self.base, a) {
+                dsp::set_addon(&mut with, a, true, &self.base);
+                name = format!("{name} + {n}");
+            }
+        }
+        with.mix = p.mix;
+        match (with == *p, PRESETS.iter().find(|x| x.2 == self.base)) {
+            (true, Some(x)) => (name, icons::for_group(x.0), group_color(x.0)),
+            (true, None) => (name, Icon::Star, ACCENT_LIGHT),
+            _ => ("Custom".into(), Icon::Sliders, MUTED),
+        }
+    }
+
+    fn current_base_name(&self) -> String {
+        PRESETS.iter().find(|x| x.2 == self.base).map(|x| x.1.to_string())
+            .or_else(|| self.custom.iter().find(|x| x.1 == self.base).map(|x| x.0.clone()))
+            .unwrap_or_else(|| "Custom".into())
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui, s: &mut Shared, live: bool, problems: &[Problem]) {
@@ -740,6 +769,10 @@ impl App {
             if toggle(ui, &mut on, "Effect").on_hover_text("Ctrl+Alt+V").changed() {
                 s.bypass = !on;
             }
+            let mut hear = self.monitor_on;
+            if toggle(ui, &mut hear, "Hear myself").on_hover_text("Off: the voice still goes to Discord/games, you just don't hear it.").changed() {
+                self.set_monitor(hear);
+            }
             ui.spacing_mut().slider_width = ui.available_width() - 64.0;
             egui::Slider::new(&mut s.p.mix, 0.0..=1.0).show_value(false).text(RichText::new("Strength").color(MUTED)).ui(ui).on_hover_text("Blend between your normal voice and the effect.");
             ui.horizontal(|ui| {
@@ -750,9 +783,13 @@ impl App {
                     s.p = PRESETS[i].2;
                     s.preset = i;
                     s.bypass = false;
+                    self.base = s.p;
                 }
                 if btn_sized(ui, Some(Icon::Bookmark), "Save", Look::Soft, Some(vec2(w, 32.0)), 13.0).on_hover_text("Save this voice to My voices").clicked() {
-                    let name = format!("My voice {}", self.custom.len() + 1);
+                    let name = match self.current(&s.p).0 {
+                        n if n != "Custom" && !self.custom.iter().any(|x| x.0 == n) => n,
+                        _ => format!("My voice {}", self.custom.len() + 1),
+                    };
                     self.save_voice(name, s.p);
                 }
             });
@@ -781,12 +818,6 @@ impl App {
                 Update::Installing => "updating…".into(),
             };
             note(ui, &format!("v{} · {status}", env!("CARGO_PKG_VERSION")));
-            if let Some((msg, at)) = &self.toast {
-                if at.elapsed() < Duration::from_secs(4) {
-                    ui.label(RichText::new(msg).small().color(LIVE));
-                    ui.ctx().request_repaint_after(Duration::from_millis(500));
-                }
-            }
         });
     }
 
@@ -874,6 +905,17 @@ impl App {
                 }
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.add_sized(vec2(90.0, 30.0), egui::Label::new(RichText::new("Add on top:").color(MUTED)));
+            for (n, a) in ADDONS {
+                let on = dsp::addon_on(&s.p, a);
+                if btn_sized(ui, Some(if on { Icon::Check } else { Icon::Plus }), n, Look::Chip(on), None, 13.0).clicked() {
+                    dsp::set_addon(&mut s.p, a, !on, &self.base);
+                    s.bypass = false;
+                }
+            }
+        });
         ui.add_space(8.0);
 
         // (name, params, preset index or None for My voices)
@@ -929,13 +971,14 @@ impl App {
             egui::Grid::new("voices").spacing([gap, gap]).show(ui, |ui| {
                 for (n, (name, p, preset)) in items.iter().enumerate() {
                     let group = preset.map_or(MINE, |i| PRESETS[i].0);
-                    let r = voice_tile(ui, name, icons::for_group(group), group_color(group), s.p == *p && !s.bypass, w);
+                    let r = voice_tile(ui, name, icons::for_group(group), group_color(group), (s.p == *p || self.base == *p) && !s.bypass, w);
                     if r.clicked() {
                         s.p = *p;
                         s.bypass = false;
                         if let Some(i) = preset {
                             s.preset = *i;
                         }
+                        self.base = *p;
                         play = Some(*p);
                     }
                     r.context_menu(|ui| {
@@ -1180,10 +1223,8 @@ impl App {
             card(ui, "Hear yourself live", |ui| {
                 let mut on = self.monitor_on;
                 if toggle(ui, &mut on, "Play my changed voice in my headphones").changed() {
-                    self.monitor_on = on;
-                    if live {
-                        self.restart();
-                    } else if on {
+                    self.set_monitor(on);
+                    if on && !live {
                         self.toggle();
                     }
                 }
@@ -1358,6 +1399,17 @@ impl eframe::App for App {
                 }
             });
 
+        if let Some((msg, at)) = &self.toast {
+            if at.elapsed() < Duration::from_secs(4) {
+                egui::Area::new(egui::Id::unique("toast")).anchor(egui::Align2::RIGHT_BOTTOM, vec2(-20.0, -20.0)).show(ui.ctx(), |ui| {
+                    egui::Frame::new().fill(SOFT).stroke(Stroke::new(1.0, BORDER)).corner_radius(12).inner_margin(12).show(ui, |ui| {
+                        icon_label(ui, Icon::Check, msg, LIVE);
+                    });
+                });
+                ui.ctx().request_repaint_after(Duration::from_millis(500));
+            }
+        }
+
         // Only write back if the UI changed something, so hotkey changes made meanwhile survive.
         if s != orig {
             *self.links.shared.lock().unwrap() = s;
@@ -1380,6 +1432,7 @@ impl eframe::App for App {
             preview: self.preview,
             custom: self.custom.clone(),
             setup_done: self.setup_done,
+            base: Some(self.base),
         };
         eframe::set_value(storage, eframe::APP_KEY, &saved);
     }
@@ -1398,7 +1451,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Voice Changer")
             .with_inner_size([960.0, 680.0])
-            .with_min_inner_size([760.0, 540.0]),
+            .with_min_inner_size([760.0, 640.0]),
         ..Default::default()
     };
     let r = eframe::run_native("Voice Changer", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))));

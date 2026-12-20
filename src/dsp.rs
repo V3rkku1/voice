@@ -426,6 +426,41 @@ pub fn limit(y: f32) -> f32 {
     if y.abs() <= 0.9 { y } else { y.signum() * (0.9 + 0.1 * ((y.abs() - 0.9) / 0.1).tanh()) }
 }
 
+/// Effects that stack on top of any voice. Each sets only the fields that differ from N.
+pub const ADDONS: &[(&str, Params)] = &[
+    ("Echo", Params { echo: 0.45, ..N }),
+    ("Big room", Params { reverb: 0.5, room: 0.8, ..N }),
+    ("Bad mic", Params { lowcut: 300.0, highcut: 4000.0, bits: 8.0, noise: 0.01, drive: 20.0, ..N }),
+    ("Radio", Params { lowcut: 500.0, highcut: 3000.0, drive: 30.0, noise: 0.01, ..N }),
+    ("Laggy", Params { hold: 3.0, dropout: 0.4, ..N }),
+    ("Robot", Params { robot: 0.6, ..N }),
+    ("Chorus", Params { chorus: 0.6, ..N }),
+];
+
+fn fields(p: &Params) -> serde_json::Map<String, serde_json::Value> {
+    match serde_json::to_value(p) {
+        Ok(serde_json::Value::Object(m)) => m,
+        _ => unreachable!("Params serializes to an object"),
+    }
+}
+
+/// Is add-on `a` applied to `p`?
+pub fn addon_on(p: &Params, a: &Params) -> bool {
+    let (pm, am, n) = (fields(p), fields(a), fields(&N));
+    am.iter().filter(|(k, v)| n[*k] != **v).all(|(k, v)| pm[k] == *v)
+}
+
+/// Turn add-on `a` on, or off by restoring its fields from `base` (the voice it was added to).
+pub fn set_addon(p: &mut Params, a: &Params, on: bool, base: &Params) {
+    let (mut pm, bm, n) = (fields(p), fields(base), fields(&N));
+    for (k, v) in fields(a) {
+        if n[&k] != v {
+            pm.insert(k.clone(), if on { v } else { bm[&k].clone() });
+        }
+    }
+    *p = serde_json::from_value(serde_json::Value::Object(pm)).unwrap_or(*p);
+}
+
 /// Share code for a voice: paste it into another copy of the app.
 pub fn to_code(name: &str, p: &Params) -> String {
     format!("VOICE1:{}", serde_json::to_string(&(name, p)).unwrap_or_default())
@@ -700,6 +735,21 @@ mod tests {
     fn limiter_caps_peaks_and_leaves_normal_audio() {
         assert_eq!(limit(0.5), 0.5);
         assert!(limit(5.0) <= 1.0 && limit(-5.0) >= -1.0 && limit(0.95) > 0.9);
+    }
+
+    #[test]
+    fn addons_stack_and_come_off_cleanly() {
+        let woman = PRESETS.iter().find(|x| x.1 == "Woman").unwrap().2;
+        let (echo, bad) = (&ADDONS[0].1, &ADDONS[2].1);
+        let mut p = woman;
+        set_addon(&mut p, echo, true, &woman);
+        set_addon(&mut p, bad, true, &woman);
+        assert!(addon_on(&p, echo) && addon_on(&p, bad));
+        assert_eq!((p.pitch, p.formant, p.echo, p.bits), (woman.pitch, woman.formant, 0.45, 8.0));
+        set_addon(&mut p, echo, false, &woman);
+        set_addon(&mut p, bad, false, &woman);
+        assert_eq!(p, woman);
+        assert!(!addon_on(&woman, echo));
     }
 
     #[test]
