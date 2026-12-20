@@ -673,12 +673,12 @@ fn step(ui: &mut egui::Ui, n: u8, title: &str) {
 }
 
 fn nav(ui: &mut egui::Ui, icon: Icon, text: &str, on: bool) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
     let hov = r.hovered();
     let p = ui.painter();
     if on {
         p.rect_filled(rect, 10.0, ACCENT.gamma_multiply(0.16));
-        p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 10.0), vec2(3.0, 20.0)), 2.0, ACCENT);
+        p.rect_filled(Rect::from_min_size(rect.min + vec2(0.0, 8.0), vec2(3.0, 18.0)), 2.0, ACCENT);
     } else if hov {
         p.rect_filled(rect, 10.0, SOFT);
     }
@@ -824,7 +824,7 @@ impl App {
         });
         ui.add_space(6.0);
 
-        let (name, icon, color) = self.current(&s.p);
+        let (name, icon, color) = if self.ai_voice.is_empty() { self.current(&s.p) } else { (format!("AI: {}", self.ai_voice), Icon::Sparkle, ACCENT) };
         card(ui, "", |ui| {
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
@@ -889,7 +889,9 @@ impl App {
                 Update::Available(r) => format!("v{} available", r.version),
                 Update::Installing => "updating…".into(),
             };
-            note(ui, &format!("v{} · {status}", env!("CARGO_PKG_VERSION")));
+            if ui.available_height() > 18.0 { // a short window has no room under the menu
+                note(ui, &format!("v{} · {status}", env!("CARGO_PKG_VERSION")));
+            }
         });
     }
 
@@ -1102,8 +1104,9 @@ impl App {
                 ui.add_space(8.0);
                 step(ui, 2, "Add voice models");
                 note(ui, "Drop RVC voice files (.onnx) on this window, or put them in the models folder. Only use voices you have the right to use.");
+                note(ui, "Starter voices: Woman 1-3 from ozada/onnx_rvc (MIT); Man 1-2 and Woman 4-5 from ampixa/nepali-rvc-voices-v1 (CC BY 4.0, data: ai4bharat/indicvoices_r).");
                 let missing: Vec<(String, String)> = ai::STARTER.iter().filter(|(n, _)| !self.ai_models.iter().any(|m| m == n)).map(|(n, url)| (format!("{n}.onnx"), url.to_string())).collect();
-                if !missing.is_empty() && self.ai_dl.lock().unwrap().is_empty() && btn(ui, Some(Icon::Download), &format!("Get {} starter voices (110 MB each)", missing.len()), Look::Soft).clicked() {
+                if !missing.is_empty() && self.ai_dl.lock().unwrap().is_empty() && btn(ui, Some(Icon::Download), &format!("Get {} starter voices (60-110 MB each)", missing.len()), Look::Soft).clicked() {
                     self.download(ui.ctx(), missing);
                 }
                 if btn(ui, Some(Icon::Folder), "Open models folder", Look::Soft).clicked() {

@@ -15,11 +15,17 @@ use std::time::Instant;
 /// Speech encoders RVC models need, downloaded once. v2 models take 768 features, v1 models 256.
 pub const ENCODERS: [&str; 2] = ["vec-768-layer-12.onnx", "vec-256-layer-9.onnx"];
 pub const ENCODER_URL: &str = "https://huggingface.co/NaruseMioShirakana/MoeSS-SUBModel/resolve/main/";
-/// Generic voices offered as a one-click download (Hugging Face ozada/onnx_rvc, MIT). Not bundled: ~110 MB each.
-pub const STARTER: [(&str, &str); 3] = [
+/// Voices offered as a one-click download. Not bundled: 60-110 MB each.
+/// Woman 1-3: Hugging Face ozada/onnx_rvc (MIT).
+/// Man 1-2, Woman 4-5: ampixa/nepali-rvc-voices-v1 (CC BY 4.0, trained on ai4bharat/indicvoices_r, CC BY 4.0).
+pub const STARTER: [(&str, &str); 7] = [
     ("Woman 1", "https://huggingface.co/ozada/onnx_rvc/resolve/main/woman_1.onnx"),
     ("Woman 2", "https://huggingface.co/ozada/onnx_rvc/resolve/main/woman_2.onnx"),
     ("Woman 3", "https://huggingface.co/ozada/onnx_rvc/resolve/main/woman_3.onnx"),
+    ("Man 1", "https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/main/browser-dynamic-v1/models/ne_rvc_m01.dynamic.mixed.onnx"),
+    ("Man 2", "https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/main/browser-dynamic-v1/models/ne_rvc_m02.dynamic.mixed.onnx"),
+    ("Woman 4", "https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/main/browser-dynamic-v1/models/ne_rvc_f01.dynamic.mixed.onnx"),
+    ("Woman 5", "https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/main/browser-dynamic-v1/models/ne_rvc_f02.dynamic.mixed.onnx"),
 ];
 
 const SR: usize = 16000; // model input rate
@@ -88,6 +94,7 @@ fn session(env: &ort::environment::Environment, path: &Path) -> Result<(Session,
 struct Models {
     enc: Session,
     voice_model: Session,
+    names: [&'static str; 3], // pitch-in-Hz, speaker and noise inputs: RVC WebUI and Applio exports name them differently
     rng: u32,
     diff: Vec<f32>,
 }
@@ -125,9 +132,9 @@ impl Models {
             "phone" => Tensor::from_array(([1usize, n, c], phone))?,
             "phone_lengths" => Tensor::from_array(([1usize], vec![n as i64]))?,
             "pitch" => Tensor::from_array(([1usize, n], pitch))?,
-            "pitchf" => Tensor::from_array(([1usize, n], pitchf))?,
-            "ds" => Tensor::from_array(([1usize], vec![0i64]))?,
-            "rnd" => Tensor::from_array(([1usize, 192, n], rnd))?,
+            self.names[0] => Tensor::from_array(([1usize, n], pitchf))?,
+            self.names[1] => Tensor::from_array(([1usize], vec![0i64]))?,
+            self.names[2] => Tensor::from_array(([1usize, 192, n], rnd))?,
         ])?;
         let audio = out[0].try_extract_tensor::<f32>()?.1.to_vec();
         let sr = (audio.len() * 100 / n.max(1) + 50) / 100 * 100; // whole hundreds: 32000, 40000, 48000
@@ -184,7 +191,9 @@ fn worker(dir: &Path, voice: &str, rx: Receiver<Msg>, out: &Mutex<VecDeque<f32>>
         return Err(format!("{enc_file} is missing: download it from {ENCODER_URL}{enc_file} into the models folder.").into());
     }
     let (enc, _) = session(&env, &enc_path)?;
-    let mut m = Models { enc, voice_model, rng: 0x9E37_79B9, diff: vec![0.0; SR / 70 + 1] };
+    let applio = voice_model.inputs().iter().any(|i| i.name() == "nsff0");
+    let names = if applio { ["nsff0", "sid", "noise"] } else { ["pitchf", "ds", "rnd"] };
+    let mut m = Models { enc, voice_model, names, rng: 0x9E37_79B9, diff: vec![0.0; SR / 70 + 1] };
     let device = if gpu { "GPU" } else { "CPU" };
     *status.lock().unwrap() = format!("AI voice running on {device}");
 
@@ -278,7 +287,7 @@ mod tests {
         let live = start(Path::new(&dir), &voice);
         let sr = 48000;
         // 150 Hz buzz with a vowel-ish lilt, 3 s, sent in real time
-        let src: Vec<f32> = (0..sr * 3).map(|i| { let t = i as f32 / sr as f32; 0.2 * ((std::f32::consts::TAU * 150.0 * t).sin() + 0.5 * (std::f32::consts::TAU * 450.0 * t).sin()) }).collect();
+        let src: Vec<f32> = (0..sr * std::env::var("AI_SECS").map_or(3, |s| s.parse().unwrap())).map(|i| { let t = i as f32 / sr as f32; 0.2 * ((std::f32::consts::TAU * 150.0 * t).sin() + 0.5 * (std::f32::consts::TAU * 450.0 * t).sin()) }).collect();
         while !live.status.lock().unwrap().contains("running") {
             assert!(!live.status.lock().unwrap().contains("failed"), "{}", live.status.lock().unwrap());
             std::thread::sleep(std::time::Duration::from_millis(100));
