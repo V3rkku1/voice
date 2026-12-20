@@ -1,0 +1,95 @@
+// Updater over GitHub Releases using Windows' built-in curl.exe. Skipped: HTTP/TLS crates, signature checks.
+use std::fs;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub const REPO: &str = "v3rkku1/voice";
+pub static RESTART: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone)]
+pub struct Release {
+    pub version: String,
+    pub url: String,
+}
+
+fn curl() -> Command {
+    let mut c = Command::new("curl");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console flash
+    }
+    c.args(["-fsSL", "-A", "voice-updater"]);
+    c
+}
+
+pub fn newer(a: &str, b: &str) -> bool {
+    let v = |s: &str| s.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    v(a) > v(b)
+}
+
+/// Some(release) when GitHub has a newer version with an .exe attached.
+pub fn check() -> Result<Option<Release>, String> {
+    let out = curl()
+        .arg(format!("https://api.github.com/repos/{REPO}/releases/latest"))
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("couldn't reach GitHub".into());
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v');
+    let url = v["assets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(".exe")))
+        .and_then(|a| a["browser_download_url"].as_str());
+    Ok(match url {
+        Some(u) if newer(tag, env!("CARGO_PKG_VERSION")) => Some(Release { version: tag.into(), url: u.into() }),
+        _ => None,
+    })
+}
+
+/// Downloads the new exe and swaps it in. Caller closes the app; main() then relaunches.
+pub fn install(r: &Release) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (new, old) = (exe.with_extension("new"), exe.with_extension("old"));
+    let ok = curl().arg("-o").arg(&new).arg(&r.url).status().map_err(|e| e.to_string())?.success();
+    if !ok || !fs::read(&new).is_ok_and(|b| b.starts_with(b"MZ")) {
+        let _ = fs::remove_file(&new);
+        return Err("download failed".into());
+    }
+    // Windows lets a running exe be renamed but not overwritten.
+    let _ = fs::remove_file(&old);
+    fs::rename(&exe, &old).map_err(|e| e.to_string())?;
+    if let Err(e) = fs::rename(&new, &exe) {
+        let _ = fs::rename(&old, &exe);
+        return Err(e.to_string());
+    }
+    RESTART.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+pub fn relaunch_if_updated() {
+    if RESTART.load(Ordering::SeqCst) {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = Command::new(exe).spawn();
+        }
+    }
+}
+
+pub fn cleanup_old() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = fs::remove_file(exe.with_extension("old"));
+    }
+}
+
+#[test]
+fn version_compare() {
+    assert!(newer("0.2.0", "0.1.9"));
+    assert!(newer("1.0.0", "0.10.0"));
+    assert!(newer("0.1.10", "0.1.9"));
+    assert!(!newer("0.1.0", "0.1.0"));
+    assert!(!newer("", "0.1.0"));
+}

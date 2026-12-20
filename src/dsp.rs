@@ -1,6 +1,6 @@
 use std::f32::consts::PI;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Params {
     pub pitch: f32,
     pub robot: f32,
@@ -16,15 +16,19 @@ const fn p(pitch: f32, robot: f32, robot_hz: f32, echo: f32, drive: f32, lowcut:
 }
 
 pub const PRESETS: [(&str, Params); 8] = [
-    ("Normal", p(1.0, 0.0, 50.0, 0.0, 0.0, 20.0, 20000.0)),
-    ("Chipmunk", p(1.8, 0.0, 50.0, 0.0, 0.0, 20.0, 20000.0)),
-    ("Deep", p(0.65, 0.0, 50.0, 0.0, 0.0, 20.0, 20000.0)),
-    ("Robot", p(1.0, 1.0, 50.0, 0.2, 10.0, 20.0, 20000.0)),
-    ("Alien", p(1.3, 0.6, 130.0, 0.4, 0.0, 20.0, 20000.0)),
-    ("Monster", p(0.55, 0.3, 30.0, 0.1, 40.0, 20.0, 20000.0)),
-    ("Radio", p(1.0, 0.0, 50.0, 0.0, 30.0, 500.0, 3000.0)),
-    ("Cave", p(0.9, 0.0, 50.0, 0.7, 0.0, 20.0, 6000.0)),
+    ("🙂 Normal", p(1.0, 0.0, 50.0, 0.0, 0.0, 20.0, 20000.0)),
+    ("🐿 Chipmunk", p(1.8, 0.0, 50.0, 0.0, 0.0, 20.0, 20000.0)),
+    ("🐻 Deep", p(0.65, 0.0, 50.0, 0.0, 0.0, 20.0, 20000.0)),
+    ("🤖 Robot", p(1.0, 1.0, 50.0, 0.2, 10.0, 20.0, 20000.0)),
+    ("👽 Alien", p(1.3, 0.6, 130.0, 0.4, 0.0, 20.0, 20000.0)),
+    ("👹 Monster", p(0.55, 0.3, 30.0, 0.1, 40.0, 20.0, 20000.0)),
+    ("📻 Radio", p(1.0, 0.0, 50.0, 0.0, 30.0, 500.0, 3000.0)),
+    ("🦇 Cave", p(0.9, 0.0, 50.0, 0.7, 0.0, 20.0, 6000.0)),
 ];
+
+impl Default for Params {
+    fn default() -> Self { PRESETS[0].1 }
+}
 
 /// RBJ biquad, Q = 0.707. Coefficients recomputed only when the cutoff changes.
 #[derive(Default)]

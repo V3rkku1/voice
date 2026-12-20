@@ -1,12 +1,32 @@
-# voice
+# Voice Changer
 
-Live voice changer for Windows, written in Rust (cpal + egui).
+Live voice changer for Windows, written in Rust.
 
-Run `voice.exe`, pick microphone and output, press Start, choose a preset or move sliders.
+## Install
 
-Use in Discord/games: install [VB-Audio Virtual Cable](https://vb-audio.com/Cable/), set Output to "CABLE Input", then select "CABLE Output" as the microphone in the other app.
+1. Download `voice.exe` from [Releases](../../releases/latest) and run it. If Windows SmartScreen warns, click **More info → Run anyway** (the exe is not code-signed).
+2. Pick your microphone and output, press **Start**, choose a voice.
 
-Build on Windows: `cargo build --release`
-Cross-build from Linux: `rustup target add x86_64-pc-windows-gnu`, install `mingw-w64`, then `cargo build --release --target x86_64-pc-windows-gnu`
+Settings are remembered. The app checks for updates on start and shows an **Update now** button when a new release exists.
 
-Test: `cargo test`
+## Use in Discord / games
+
+1. Install the free [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) and restart your PC.
+2. In the app press ↻, then **Use in Discord / games**.
+3. In Discord or the game, choose **CABLE Output** as your microphone.
+
+## Release a new version
+
+Bump `version` in `Cargo.toml`, commit, then push a matching tag:
+
+```
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+GitHub Actions builds `voice.exe` and publishes the release. The auto-updater needs the repo to be public.
+
+## Build
+
+- Windows: `cargo build --release`
+- From Linux: `rustup target add x86_64-pc-windows-gnu`, install `mingw-w64`, then `cargo build --release --target x86_64-pc-windows-gnu`
+- Test: `cargo test`

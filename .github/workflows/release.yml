@@ -1,0 +1,17 @@
+# Push a tag like v0.2.0 (matching Cargo.toml version) to build voice.exe and publish a release.
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release
+      - run: cargo build --release
+      - run: gh release create $env:GITHUB_REF_NAME target/release/voice.exe --generate-notes; if (-not $?) { gh release upload $env:GITHUB_REF_NAME target/release/voice.exe --clobber }
+        env:
+          GH_TOKEN: ${{ github.token }}
