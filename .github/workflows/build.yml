@@ -14,13 +14,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2 # keeps compiled dependencies between runs: the bulk of the build time
+        with:
+          cache-directories: ~/AppData/Local/ort.pyke.io # ONNX Runtime + DirectML.dll download, skipped when ort's build is cached
+      - run: cargo build --release --bins --tests # app and test exes in one go: both link the big static ONNX Runtime
       - run: cargo test --release
-      - run: cargo build --release
       - name: AI voice on DirectML
         run: |
-          # ort's copy-dylibs leaves a symlink into its download cache; copy the real file out for the installer.
-          # Don't touch the symlink itself: cargo would rebuild ort when it changes.
-          $real = (Get-Item target/release/DirectML.dll).Target
+          # ort links ONNX Runtime statically and leaves DirectML.dll in its download cache
+          $real = (Get-ChildItem -Recurse -Filter DirectML.dll "$env:LOCALAPPDATA\ort.pyke.io" | Select-Object -First 1).FullName
+          if (-not $real) { "DirectML.dll not found in ort's cache"; exit 1 }
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item $real dist/DirectML.dll
           # put it next to the test exe too, so the GPU path runs like it does for voice.exe
