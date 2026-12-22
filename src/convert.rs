@@ -16,14 +16,14 @@ pub const TEMPLATES: [(&str, &[u8]); 6] = [
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
-/// Converts .pth or .zip bytes into .onnx bytes, using the first template every weight fits.
-pub fn convert(file: &[u8], templates: &[(&str, &[u8])]) -> Res<Vec<u8>> {
+/// Converts .pth or .zip bytes into .onnx bytes, using the first template every weight fits; also returns its name ("v2 40k").
+pub fn convert<'a>(file: &[u8], templates: &[(&'a str, &[u8])]) -> Res<(&'a str, Vec<u8>)> {
     let pth = if zip_entries(file)?.iter().any(|e| e.name.ends_with("data.pkl")) { file.to_vec() } else { pth_in_zip(file)? };
     let weights = read_pth(&pth)?;
-    for (_, t) in templates {
+    for (name, t) in templates {
         let t = miniz_oxide::inflate::decompress_to_vec_zlib(t).map_err(|_| "broken built-in template")?;
         if let Some(out) = fill(&t, &weights)? {
-            return Ok(out);
+            return Ok((name, out));
         }
     }
     Err("not a supported RVC model (v1 or v2, with pitch)".into())
@@ -75,7 +75,10 @@ fn read_entry(b: &[u8], e: &Entry, unpacked: usize) -> Res<Vec<u8>> {
 
 fn pth_in_zip(b: &[u8]) -> Res<Vec<u8>> {
     let es = zip_entries(b)?;
-    let e = es.iter().find(|e| e.name.to_lowercase().ends_with(".pth")).ok_or("no .pth file in the zip")?;
+    // the voice, not training checkpoints (G_/D_) that some zips also carry
+    let pths: Vec<&Entry> = es.iter().filter(|e| e.name.to_lowercase().ends_with(".pth")).collect();
+    let base = |e: &&Entry| e.name.rsplit('/').next().unwrap_or(&e.name).to_lowercase();
+    let e = pths.iter().find(|e| !base(e).starts_with("g_") && !base(e).starts_with("d_")).or(pths.first()).ok_or("no .pth file in the zip")?;
     read_entry(b, e, 2 << 30)
 }
 
@@ -378,7 +381,7 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         let template = std::fs::read(dir.join("tiny-template.onnx.z")).unwrap();
         for file in ["tiny.pth", "tiny.zip"] {
-            let onnx = convert(&std::fs::read(dir.join(file)).unwrap(), &[("tiny", &template)]).unwrap();
+            let (_, onnx) = convert(&std::fs::read(dir.join(file)).unwrap(), &[("tiny", &template)]).unwrap();
             let env = crate::ai::ENV.as_ref().unwrap();
             let mut s = ort::session::Session::builder(env).unwrap().commit_from_memory(&onnx).unwrap();
             let out = s.run(ort::inputs!["x" => ort::value::Tensor::from_array(([3usize], vec![1.0f32, 2.0, 3.0])).unwrap()]).unwrap();
@@ -394,7 +397,7 @@ mod tests {
     #[ignore]
     fn real_pth() {
         let Some(p) = std::env::var_os("AI_PTH") else { return };
-        let onnx = convert(&std::fs::read(&p).unwrap(), &TEMPLATES).unwrap();
+        let (_, onnx) = convert(&std::fs::read(&p).unwrap(), &TEMPLATES).unwrap();
         std::fs::write(std::path::Path::new(&p).with_extension("onnx"), onnx).unwrap();
     }
 }

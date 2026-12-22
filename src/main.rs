@@ -5,6 +5,7 @@ mod audio;
 mod convert;
 mod dsp;
 mod health;
+mod hub;
 mod icons;
 mod system;
 mod update;
@@ -110,6 +111,54 @@ enum Page {
     Setup,
 }
 
+/// Converts a .pth/.zip into <name>.onnx in the models folder; returns the speech encoder that voice needs.
+fn convert_file(path: &std::path::Path, name: &str) -> Result<&'static str, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let (kind, onnx) = convert::convert(&bytes, &convert::TEMPLATES).map_err(|e| e.to_string())?;
+    std::fs::write(ai::dir().join(format!("{name}.onnx")), onnx).map_err(|e| e.to_string())?;
+    Ok(ai::ENCODERS[kind.starts_with("v1") as usize])
+}
+
+fn missing_encoders(mut encoders: Vec<&str>) -> Vec<(String, String)> {
+    encoders.sort();
+    encoders.dedup();
+    encoders.into_iter().filter(|e| !ai::dir().join(e).exists()).map(|e| (e.to_string(), format!("{}{e}", ai::ENCODER_URL))).collect()
+}
+
+/// Downloads (file name, URL) pairs into the models folder with Windows' curl.exe, one by one.
+/// .pth / .zip voices are converted to .onnx, and the speech encoder they need is fetched too when missing.
+fn get_files(state: &Mutex<String>, ctx: &egui::Context, files: Vec<(String, String)>) -> Result<(), String> {
+    let dir = ai::dir();
+    let mut queue: std::collections::VecDeque<_> = files.into();
+    while let Some((name, url)) = queue.pop_front() {
+        *state.lock().unwrap() = format!("Downloading {name}… ({} more after this) Big files take a few minutes.", queue.len());
+        ctx.request_repaint();
+        let part = dir.join("download.part");
+        let ok = std::fs::create_dir_all(&dir).is_ok() && system::hidden("curl").args(["-fsSL", "-o"]).arg(&part).arg(&url).status().is_ok_and(|s| s.success());
+        if !ok {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("Downloading {name} failed. Check your internet and try again."));
+        }
+        let lower = name.to_lowercase();
+        if lower.ends_with(".pth") || lower.ends_with(".zip") {
+            *state.lock().unwrap() = format!("Converting {name}…");
+            ctx.request_repaint();
+            let stem = name.rsplit_once('.').map_or(name.as_str(), |s| s.0);
+            let r = convert_file(&part, stem);
+            let _ = std::fs::remove_file(&part);
+            let enc = r.map_err(|e| format!("Couldn't convert {name}: {e}"))?;
+            for f in missing_encoders(vec![enc]) {
+                if !queue.contains(&f) {
+                    queue.push_back(f);
+                }
+            }
+        } else {
+            std::fs::rename(&part, dir.join(&name)).map_err(|e| format!("Saving {name} failed: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
 struct App {
     links: Links,
     inputs: Vec<String>,
@@ -145,6 +194,8 @@ struct App {
     ai_voice: String, // running AI voice model, empty when off
     ai_models: Vec<String>,
     ai_dl: Arc<Mutex<String>>, // speech encoder download progress, empty when idle
+    hub: Arc<Mutex<(Option<Vec<hub::Hit>>, String)>>, // voice search listing once loaded, and its status
+    hub_q: String,
 }
 
 /// Index of a saved device name, or 0 ("System default") if it's gone.
@@ -212,6 +263,8 @@ impl App {
             ai_voice: String::new(),
             ai_models: ai::list(&ai::dir()),
             ai_dl: Default::default(),
+            hub: Default::default(),
+            hub_q: String::new(),
         };
         if app.ai_models.contains(&saved.ai_voice) {
             app.set_ai(Some(saved.ai_voice));
@@ -220,13 +273,21 @@ impl App {
         app.hotkeys = hotkeys(app.links.shared.clone(), cc.egui_ctx.clone());
 
         let (state, ctx) = (app.update.clone(), cc.egui_ctx.clone());
-        std::thread::spawn(move || {
-            *state.lock().unwrap() = match update::check() {
-                Ok(Some(r)) => Update::Available(r),
-                Ok(None) => Update::UpToDate,
-                Err(e) => Update::Failed(e),
-            };
+        // Checks at start and every 6 hours: the app often stays open in the tray for days.
+        std::thread::spawn(move || loop {
+            let r = update::check();
+            let mut st = state.lock().unwrap();
+            if !matches!(*st, Update::Installing) {
+                *st = match (r, &*st) {
+                    (Ok(Some(r)), _) => Update::Available(r),
+                    (Ok(None), _) => Update::UpToDate,
+                    (Err(_), Update::Available(old)) => Update::Available(old.clone()), // offline now: keep the offer
+                    (Err(e), _) => Update::Failed(e),
+                };
+            }
+            drop(st);
             ctx.request_repaint();
+            std::thread::sleep(Duration::from_secs(6 * 3600));
         });
 
         if app.auto_start {
@@ -304,17 +365,18 @@ impl App {
         if !pth.is_empty() {
             let (state, ctx) = (self.ai_dl.clone(), ctx.clone());
             std::thread::spawn(move || {
-                let mut errors = vec![];
+                let (mut errors, mut encoders) = (vec![], vec![]);
                 for f in pth {
                     let name = f.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     *state.lock().unwrap() = format!("Converting {name}…");
                     ctx.request_repaint();
-                    let r = std::fs::read(&f).map_err(|e| e.into()).and_then(|b| convert::convert(&b, &convert::TEMPLATES));
-                    if let Err(e) = r.and_then(|onnx| std::fs::write(dir.join(format!("{name}.onnx")), onnx).map_err(|e| e.into())) {
-                        errors.push(format!("{name}: {e}"));
+                    match convert_file(&f, &name) {
+                        Ok(enc) => encoders.push(enc),
+                        Err(e) => errors.push(format!("{name}: {e}")),
                     }
                 }
-                *state.lock().unwrap() = if errors.is_empty() { String::new() } else { format!("Couldn't convert {}", errors.join("; ")) };
+                let r = get_files(&state, &ctx, missing_encoders(encoders));
+                *state.lock().unwrap() = if !errors.is_empty() { format!("Couldn't convert {}", errors.join("; ")) } else { r.err().unwrap_or_default() };
                 ctx.request_repaint();
             });
         } else {
@@ -322,25 +384,12 @@ impl App {
         }
     }
 
-    /// Downloads (file name to save, URL) pairs into the models folder with Windows' curl.exe, one by one.
+    /// Downloads (file name to save, URL) pairs into the models folder in the background; see get_files.
     fn download(&self, ctx: &egui::Context, files: Vec<(String, String)>) {
         let (state, ctx) = (self.ai_dl.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let dir = ai::dir();
-            let n = files.len();
-            for (i, (name, url)) in files.into_iter().enumerate() {
-                *state.lock().unwrap() = format!("Downloading {name} ({}/{n})… this takes a few minutes.", i + 1);
-                ctx.request_repaint();
-                let part = dir.join("download.part");
-                let ok = std::fs::create_dir_all(&dir).is_ok()
-                    && system::hidden("curl").args(["-fsSL", "-o"]).arg(&part).arg(&url).status().is_ok_and(|s| s.success())
-                    && std::fs::rename(&part, dir.join(&name)).is_ok();
-                if !ok {
-                    *state.lock().unwrap() = format!("Downloading {name} failed. Check your internet and try again.");
-                    return ctx.request_repaint();
-                }
-            }
-            *state.lock().unwrap() = String::new();
+            let r = get_files(&state, &ctx, files);
+            *state.lock().unwrap() = r.err().unwrap_or_default();
             ctx.request_repaint();
         });
     }
@@ -1121,7 +1170,7 @@ impl App {
                 } else if btn(ui, Some(Icon::Download), "Download speech encoder (380 MB)", Look::Primary(ACCENT)).clicked() {
                     self.download(ui.ctx(), vec![(ai::ENCODERS[0].into(), format!("{}{}", ai::ENCODER_URL, ai::ENCODERS[0]))]);
                 }
-                note(ui, "ContentVec from Hugging Face (GPL-3.0). Older v1 models need vec-256-layer-9.onnx in the models folder instead.");
+                note(ui, "ContentVec from Hugging Face (GPL-3.0). Older v1 voices use a second encoder, fetched for you when you add one.");
                 ui.add_space(8.0);
                 step(ui, 2, "Add voice models");
                 note(ui, "Drop RVC voice files (.onnx, or .pth / .zip from RVC and Applio: converted for you) on this window, or put .onnx files in the models folder. Only use voices you have the right to use.");
@@ -1134,6 +1183,56 @@ impl App {
                     let _ = std::fs::create_dir_all(&dir);
                     system::open(&dir.display().to_string());
                 }
+            });
+            card(ui, "Find voices online", |ui| {
+                let dl = self.ai_dl.lock().unwrap().clone();
+                let busy = !dl.is_empty();
+                let r = ui.add(egui::TextEdit::singleline(&mut self.hub_q).hint_text("Search voices, e.g. a character, singer or style").desired_width(f32::INFINITY));
+                let (hits, status) = self.hub.lock().unwrap().clone();
+                if (r.changed() || r.gained_focus()) && hits.is_none() && status.is_empty() {
+                    let (state, ctx) = (self.hub.clone(), ui.ctx().clone());
+                    state.lock().unwrap().1 = "Loading the voice list from Hugging Face…".into();
+                    std::thread::spawn(move || {
+                        *state.lock().unwrap() = match hub::fetch() {
+                            Ok(h) => (Some(h), String::new()),
+                            Err(e) => (None, format!("{e}. Click the search box to try again.")),
+                        };
+                        ctx.request_repaint();
+                    });
+                }
+                if !status.is_empty() {
+                    note(ui, &status);
+                    if status.contains("try again") && r.clicked() {
+                        self.hub.lock().unwrap().1.clear();
+                    }
+                }
+                if busy {
+                    note(ui, &dl);
+                }
+                if let Some(hits) = &hits {
+                    let found = hub::search(hits, &self.hub_q, 40);
+                    if !self.hub_q.trim().is_empty() {
+                        note(ui, &format!("{} result(s){}", found.len(), if found.len() == 40 { " shown: add words to narrow it down" } else { "" }));
+                    }
+                    for h in found {
+                        let name = h.name();
+                        ui.horizontal(|ui| {
+                            let have = self.ai_models.iter().any(|m| *m == name);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if have {
+                                    icon_label(ui, Icon::Check, "Added", LIVE);
+                                } else if ui.add_enabled_ui(!busy, |ui| btn(ui, Some(Icon::Download), "Get", Look::Soft)).inner.clicked() {
+                                    self.download(ui.ctx(), vec![(format!("{name}.{}", h.ext()), h.url())]);
+                                }
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.label(RichText::new(&name).strong());
+                                    ui.add(egui::Label::new(RichText::new(format!("{}  ·  {}", h.repo, h.file)).color(MUTED).small()).truncate());
+                                });
+                            });
+                        });
+                    }
+                }
+                note(ui, "Voices made by the community on Hugging Face. Only use voices you have the right to use.");
             });
             card(ui, "Your AI voices", |ui| {
                 if self.ai_models.is_empty() {

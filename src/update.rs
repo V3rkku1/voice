@@ -25,24 +25,37 @@ pub fn newer(a: &str, b: &str) -> bool {
 }
 
 /// Some(release) when GitHub has a newer version with an .exe attached.
+/// Picks the highest version of all releases, not GitHub's "latest" flag, which follows publish order.
 pub fn check() -> Result<Option<Release>, String> {
     let out = curl()
-        .arg(format!("https://api.github.com/repos/{REPO}/releases/latest"))
+        .arg(format!("https://api.github.com/repos/{REPO}/releases?per_page=30"))
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err("couldn't reach GitHub".into());
     }
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
-    let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v');
-    let asset = |name: &str| {
-        v["assets"].as_array().into_iter().flatten().find(|a| a["name"] == name).and_then(|a| a["browser_download_url"].as_str()).map(String::from)
-    };
-    let url = asset("voice.exe"); // not the installer
-    Ok(match url {
-        Some(u) if newer(tag, env!("CARGO_PKG_VERSION")) => Some(Release { version: tag.into(), url: u, dml: asset("DirectML.dll") }),
-        _ => None,
-    })
+    Ok(best(&v, env!("CARGO_PKG_VERSION")))
+}
+
+fn best(releases: &serde_json::Value, current: &str) -> Option<Release> {
+    let mut top: Option<Release> = None;
+    for v in releases.as_array().into_iter().flatten() {
+        if v["draft"] == true || v["prerelease"] == true {
+            continue;
+        }
+        let tag = v["tag_name"].as_str().unwrap_or("").trim_start_matches('v');
+        let asset = |name: &str| {
+            v["assets"].as_array().into_iter().flatten().find(|a| a["name"] == name).and_then(|a| a["browser_download_url"].as_str()).map(String::from)
+        };
+        // voice.exe, not the installer; a release still being built has none yet
+        if let Some(url) = asset("voice.exe") {
+            if newer(tag, top.as_ref().map_or(current, |r| r.version.as_str())) {
+                top = Some(Release { version: tag.into(), url, dml: asset("DirectML.dll") });
+            }
+        }
+    }
+    top
 }
 
 /// Downloads the new exe and swaps it in. Caller closes the app; main() then relaunches.
@@ -85,6 +98,14 @@ pub fn cleanup_old() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = fs::remove_file(exe.with_extension("old"));
     }
+}
+
+#[test]
+fn picks_highest_release_with_exe() {
+    let exe = |t: &str| serde_json::json!({"tag_name": t, "assets": [{"name": "voice.exe", "browser_download_url": format!("u{t}")}]});
+    let v = serde_json::json!([exe("v0.8.2"), exe("v0.9.0"), {"tag_name": "v1.0.0", "assets": []}, {"tag_name": "v2.0.0", "prerelease": true, "assets": [{"name": "voice.exe"}]}, exe("v0.8.10")]);
+    assert_eq!(best(&v, "0.8.3").unwrap().url, "uv0.9.0");
+    assert!(best(&v, "0.9.0").is_none());
 }
 
 #[test]
