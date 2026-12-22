@@ -18,6 +18,7 @@ OutputBaseFilename=VoiceChangerSetup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=assets\icon.ico
 UninstallDisplayIcon={app}\voice.exe
 CloseApplications=yes
 

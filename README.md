@@ -32,7 +32,7 @@ Live voice changer for Windows, written in Rust.
 Bump `version` in `Cargo.toml`, commit, then push a matching tag:
 
 ```
-git tag v0.7.0 && git push origin v0.7.0
+git tag v0.8.1 && git push origin v0.8.1
 ```
 
 GitHub Actions builds `VoiceChangerSetup.exe` + `voice.exe` and publishes the release. Every push also builds both: open the run under the Actions tab and download from **Artifacts**. The auto-updater needs the repo to be public.

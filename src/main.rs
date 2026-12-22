@@ -1118,15 +1118,23 @@ impl App {
                 if self.ai_models.is_empty() {
                     note(ui, "No voice models yet.");
                 }
-                ui.horizontal_wrapped(|ui| {
-                    for name in self.ai_models.clone() {
+                let gap = 10.0;
+                let cols = ((ui.available_width() + gap) / (128.0 + gap)).floor().max(1.0) as usize;
+                let w = (ui.available_width() - gap * (cols - 1) as f32) / cols as f32;
+                egui::Grid::new("ai_voices").spacing([gap, gap]).show(ui, |ui| {
+                    for (n, name) in self.ai_models.clone().into_iter().enumerate() {
                         let on = self.ai_voice == name;
-                        if btn(ui, Some(Icon::Sparkle), &name, Look::Chip(on)).clicked() {
+                        let lower = name.to_lowercase();
+                        let color = if lower.contains("woman") { group_color("Anime") } else if lower.contains("man") { group_color("Realistic") } else { ACCENT_LIGHT };
+                        if voice_tile(ui, &name, Icon::Sparkle, color, on, w).clicked() {
                             self.set_ai((!on).then_some(name));
                             if !on {
                                 s.bypass = false;
                                 self.ensure_live();
                             }
+                        }
+                        if (n + 1) % cols == 0 {
+                            ui.end_row();
                         }
                     }
                 });
@@ -1622,7 +1630,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Voice Changer")
             .with_inner_size([960.0, 680.0])
-            .with_min_inner_size([760.0, 640.0]),
+            .with_min_inner_size([760.0, 640.0])
+            .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("bundled icon")),
         ..Default::default()
     };
     let r = eframe::run_native("Voice Changer", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))));

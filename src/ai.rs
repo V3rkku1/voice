@@ -35,6 +35,9 @@ const WINDOW: usize = 3 * BLOCK; // with older audio before it, so words keep th
 const FADE: f32 = 0.04; // seconds of crossfade between blocks
 const MAX_OUT: f32 = 0.6; // seconds queued before old audio is dropped
 
+/// ONNX Runtime allows one environment per process: every voice shares it.
+static ENV: std::sync::LazyLock<Result<ort::environment::Environment, String>> = std::sync::LazyLock::new(|| ort::init().build().map_err(|e| e.to_string()));
+
 pub type Msg = (u32, f32, Vec<f32>); // device rate, pitch shift in semitones, mono mic samples
 
 /// A running AI voice. The audio thread sends mic samples and pops converted ones.
@@ -185,15 +188,15 @@ impl Resample {
 }
 
 fn worker(dir: &Path, voice: &str, rx: Receiver<Msg>, out: &Mutex<VecDeque<f32>>, status: &Mutex<String>) -> Result<(), Box<dyn Error>> {
-    let env = ort::init().build()?;
-    let (voice_model, device) = session(&env, &dir.join(format!("{voice}.onnx")))?;
+    let env = ENV.as_ref().map_err(|e| e.clone())?;
+    let (voice_model, device) = session(env, &dir.join(format!("{voice}.onnx")))?;
     let dim = voice_model.inputs().iter().find(|i| i.name() == "phone").and_then(|i| i.dtype().tensor_shape()?.last().copied());
     let enc_file = ENCODERS[(dim == Some(256)) as usize];
     let enc_path = dir.join(enc_file);
     if !enc_path.exists() {
         return Err(format!("{enc_file} is missing: download it from {ENCODER_URL}{enc_file} into the models folder.").into());
     }
-    let (enc, _) = session(&env, &enc_path)?;
+    let (enc, _) = session(env, &enc_path)?;
     let applio = voice_model.inputs().iter().any(|i| i.name() == "nsff0");
     let names = if applio { ["nsff0", "sid", "noise"] } else { ["pitchf", "ds", "rnd"] };
     let mut m = Models { enc, voice_model, names, rng: 0x9E37_79B9, diff: vec![0.0; SR / 70 + 1] };
@@ -279,6 +282,23 @@ mod tests {
         let last = &out[out.len() - sr / 10..];
         let avg = last.iter().sum::<f32>() / last.len() as f32;
         assert!((avg - 440.0).abs() < 10.0, "pitch {avg} Hz, want 440 (220 Hz + 12 semitones)");
+    }
+
+    /// Picking a second voice used to fail with "only one environment is allowed per process".
+    #[test]
+    fn switching_voices_works() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        for _ in 0..2 {
+            let live = start(&dir, "test-voice");
+            let st = (0..100)
+                .map(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    live.status.lock().unwrap().clone()
+                })
+                .find(|s| !s.contains("Loading"))
+                .unwrap_or_default();
+            assert!(st.contains("running"), "{st}");
+        }
     }
 
     /// Real models: AI_MODELS=<folder with vec-768-layer-12.onnx> AI_VOICE=<name> cargo test --release -- --ignored real_model
