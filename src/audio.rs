@@ -304,7 +304,8 @@ mod tests {
         println!("outputs {:?}\ninputs {:?}", outputs(), inputs());
         let cable_in = outputs().into_iter().find(|n| crate::health::is_cable(n) && !n.to_lowercase().contains("16 ch")).expect("no cable output");
         let cable_out = find(inputs(), "CABLE Output");
-        let shared = Shared { p: Params::default(), preset: 0, mic: Mic::default(), volume: 0.0, bypass: true, monitor: 0.0, favs: [None; 9], ai_key: 0.0 };
+        // noise cancel off: it rightly removes a steady tone, and this tests the cable path
+        let shared = Shared { p: Params::default(), preset: 0, mic: Mic { denoise: 0.0, ..Mic::default() }, volume: 0.0, bypass: true, monitor: 0.0, favs: [None; 9], ai_key: 0.0 };
         let links = Links { shared: Arc::new(Mutex::new(shared)), level: Default::default(), stats: Default::default(), lab: Default::default(), error: Default::default(), ai: Default::default() };
         // volume 0: the engine's own output also goes to CABLE Input and must not feed back
         let _engine = start(&cable_out, &cable_in, None, &links).unwrap();
