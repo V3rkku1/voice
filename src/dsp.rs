@@ -222,7 +222,7 @@ struct Psola {
     t: i64,
     delay: i64,
     maxp: f32,
-    period: f32,
+    periods: [Option<f32>; 16], // newest pitch estimates, one per 10 ms; None = unvoiced
     next_syn: f64,
     amark: f64,
     dec: Vec<f32>,
@@ -239,7 +239,7 @@ impl Psola {
             out: vec![0.0; RING as usize],
             t: 0,
             delay: (maxp * (1.75 + MAX_FORMANT)) as i64 + 4, // room for peak search + widest grain read
-            period: sr / 100.0,
+            periods: [None; 16],
             next_syn: 0.0,
             amark: 0.0,
             dec: vec![0.0; maxl * 2],
@@ -270,13 +270,23 @@ impl Psola {
         let (ratio, formant) = (ratio.clamp(0.25, 4.0), formant.clamp(0.5, MAX_FORMANT) as f64);
         self.inb[self.t.rem_euclid(RING) as usize] = x;
         self.t += 1;
-        if self.t % (self.sr / 100.0) as i64 == 0 {
-            self.period = self.detect().unwrap_or(self.sr / 100.0);
+        let hop = (self.sr / 100.0) as i64;
+        if self.t % hop == 0 {
+            self.periods[(self.t / hop) as usize % 16] = self.detect();
         }
         let o = self.t - 1 - self.delay; // time of the sample leaving now
-        let gain = 1.0 / ratio.max(1.0); // grains overlap `ratio` times when shifting up
         while self.next_syn <= (o as f64) + self.maxp as f64 + 1.0 {
-            let (c, tp) = (self.next_syn, self.period as f64);
+            let c = self.next_syn;
+            // The estimate whose analysis window was centred on this grain, not the newest one (~20 ms ahead).
+            let heard = ((c + 1.25 * self.maxp as f64) / hop as f64).round() as usize;
+            let period = self.periods[heard % 16];
+            let tp = period.unwrap_or(hop as f32) as f64;
+            // Unvoiced sounds (s, f, t, breath) have no pitch: repeating their grains would buzz.
+            let ratio = if period.is_some() { ratio } else { 1.0 };
+            if period.is_none() {
+                self.amark = c;
+            }
+            let gain = 1.0 / ratio.max(1.0); // grains overlap `ratio` times when shifting up
             while self.amark + tp / 2.0 < c {
                 // Next mark one period on, snapped to the strongest peak nearby so grains centre on voice pulses.
                 let guess = (self.amark + tp) as i64;
@@ -733,6 +743,42 @@ mod tests {
             let level = rms(&d) / rms(&src[12000..]);
             assert!((0.5..1.6).contains(&level), "ratio {ratio}: level {level}");
         }
+    }
+
+    /// Similarity of `d` to itself `lag` samples later: 1 = periodic, 0 = noise.
+    fn periodicity(d: &[f32], lag: usize) -> f32 {
+        let n = d.len() - lag;
+        (0..n).map(|i| d[i] * d[i + lag]).sum::<f32>() / (n as f32 * rms(&d[..n]) * rms(&d[lag..]))
+    }
+
+    fn hiss(n: usize) -> Vec<f32> {
+        let mut fx = Effects::new(SR);
+        (0..n).map(|_| (fx.rand() - 0.5) * 0.2).collect()
+    }
+
+    /// Repeating grains of an "s" turns it into a metallic buzz at the grain rate.
+    #[test]
+    fn hiss_stays_hiss_when_pitch_shifts() {
+        let src = hiss(48000);
+        let d = run(Params { pitch: 1.65, ..N }, |i| src[i]);
+        let r = periodicity(&d, (SR / 100.0 / 1.65) as usize);
+        println!("hiss periodicity {r:.2}");
+        assert!(r.abs() < 0.1, "hiss buzzes: {r}");
+        let level = rms(&d) / rms(&src);
+        assert!((0.7..1.3).contains(&level), "hiss level {level}");
+    }
+
+    /// The pitch used must be the one at the grain, not the one heard ~20 ms later.
+    #[test]
+    fn vowel_stays_shifted_until_it_ends() {
+        let (mut src, end) = (buzz(200.0, 0.97), 24000);
+        src[end..].copy_from_slice(&hiss(48000 - end));
+        let mut fx = Effects::new(SR);
+        let out: Vec<f32> = src.iter().map(|&x| fx.process(x, &Params { pitch: 1.5, ..N })).collect();
+        let stop = end + fx.latency() - 240; // last period blends into the hiss
+        let r = periodicity(&out[stop - 960..stop], 160);
+        println!("vowel end periodicity {r:.2}");
+        assert!(r > 0.9, "end of the vowel lost its pitch: {r}");
     }
 
     /// 100 Hz buzz through a 1 kHz resonance, like a vowel. Formant shift must move the

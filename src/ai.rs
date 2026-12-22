@@ -33,6 +33,8 @@ const HOP: usize = 160; // one RVC frame = 10 ms
 const BLOCK: usize = 3840; // new audio per run: 240 ms, a multiple of the encoder's 320-sample step
 const WINDOW: usize = 3 * BLOCK; // with older audio before it, so words keep their sound
 const FADE: f32 = 0.04; // seconds of crossfade between blocks
+const SEARCH: f32 = 0.01; // seconds searched for the join where both blocks line up
+const QUIET: f32 = 0.001; // -60 dBFS peak: nothing to convert
 const MAX_OUT: f32 = 0.6; // seconds queued before old audio is dropped
 
 /// ONNX Runtime allows one environment per process: every voice shares it.
@@ -121,10 +123,7 @@ impl Models {
         let shift = 2f32.powf(key / 12.0);
         let pitchf: Vec<f32> = (0..n)
             .map(|i| {
-                let c = i * HOP + HOP / 2;
-                if c < maxl || c + maxl > w.len() {
-                    return 0.0;
-                }
+                let c = (i * HOP + HOP / 2).clamp(maxl, w.len() - maxl); // edge frames reuse the nearest full window
                 yin(&w[c - maxl..c + maxl], SR / 500, &mut self.diff).map_or(0.0, |p| SR as f32 / p * shift)
             })
             .collect();
@@ -158,6 +157,15 @@ impl Models {
         let (a, b) = (u(), u());
         (-2.0f32 * a.ln()).sqrt() * (std::f32::consts::TAU * b).cos()
     }
+}
+
+/// Offset into `new` (0..=search) where it best lines up with `tail`, so the crossfade doesn't cancel the voice.
+fn best_join(tail: &[f32], new: &[f32], search: usize) -> usize {
+    let score = |o: usize| {
+        let (dot, energy) = tail.iter().zip(&new[o..]).fold((0.0, 1e-9f32), |(d, e), (t, x)| (d + t * x, e + x * x));
+        dot / energy.sqrt()
+    };
+    (0..=search).rev().max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap_or(0)
 }
 
 /// Linear resampler with an optional anti-alias low-pass in front.
@@ -200,10 +208,12 @@ fn worker(dir: &Path, voice: &str, rx: Receiver<Msg>, out: &Mutex<VecDeque<f32>>
     let applio = voice_model.inputs().iter().any(|i| i.name() == "nsff0");
     let names = if applio { ["nsff0", "sid", "noise"] } else { ["pitchf", "ds", "rnd"] };
     let mut m = Models { enc, voice_model, names, rng: 0x9E37_79B9, diff: vec![0.0; SR / 70 + 1] };
+    let (mut window, mut pending, mut tail) = (vec![0.0f32; WINDOW], Vec::new(), Vec::<f32>::new());
+    // The first run is slow (the GPU compiles the model): do it before you talk. Also tells the voice's sample rate.
+    let mut osr = m.convert(&window, 0.0)?.1;
     *status.lock().unwrap() = format!("AI voice running on {device}");
 
     let (mut down, mut up) = (Resample::new(), Resample::new());
-    let (mut window, mut pending, mut tail) = (vec![0.0f32; WINDOW], Vec::new(), Vec::<f32>::new());
     let mut seg = Vec::new();
     for (sr, key, samples) in rx {
         let sr = sr as usize;
@@ -217,22 +227,31 @@ fn worker(dir: &Path, voice: &str, rx: Receiver<Msg>, out: &Mutex<VecDeque<f32>>
             window.drain(..BLOCK);
             window.extend(pending.drain(..BLOCK));
             let t0 = Instant::now();
-            let (audio, osr) = m.convert(&window, key)?;
-            let (b, f) = (BLOCK * osr / SR, (FADE * osr as f32) as usize);
-            if audio.len() < b + f {
+            // Silence in, silence out: models breathe and mumble on it, and it wastes the graphics card.
+            let audio = if window.iter().all(|x| x.abs() < QUIET) {
+                vec![0.0; WINDOW * osr / SR]
+            } else {
+                let (audio, rate) = m.convert(&window, key)?;
+                osr = rate;
+                audio
+            };
+            let (b, f, search) = (BLOCK * osr / SR, (FADE * osr as f32) as usize, (SEARCH * osr as f32) as usize);
+            if audio.len() < b + f + search {
                 return Err("model gave too little audio".into());
             }
             // Play the newest block minus a fade's worth (the very end is least accurate),
             // blended into the end of the last block.
-            let end = audio.len() - f;
+            let first = audio.len() - f - search - b;
+            let from = first + best_join(&tail, &audio[first..], search);
+            let end = from + b;
             seg.clear();
-            seg.extend_from_slice(&audio[end - b..end]);
+            seg.extend_from_slice(&audio[from..end]);
             for (i, t) in tail.iter().enumerate().take(f) {
                 let k = i as f32 / f as f32;
                 seg[i] = t * (1.0 - k) + seg[i] * k;
             }
             tail.clear();
-            tail.extend_from_slice(&audio[end..]);
+            tail.extend_from_slice(&audio[end..end + f]);
             let mut q = out.lock().unwrap();
             up.run(&seg, osr, sr, &mut *q);
             let max = (MAX_OUT * sr as f32) as usize;
@@ -323,6 +342,28 @@ mod tests {
         let st = live.status.lock().unwrap().clone();
         println!("{st}; {played} loud samples out");
         assert!(st.contains("running") && played > sr, "{st}, {played}");
+    }
+
+    #[test]
+    fn join_lines_up_waves() {
+        let wave = |from: usize, n: usize| (from..from + n).map(|i| (i as f32 * std::f32::consts::TAU / 200.0).sin()).collect::<Vec<_>>();
+        // new block starts half a wave early: a plain crossfade would cancel to silence
+        assert_eq!(best_join(&wave(100, 1600), &wave(0, 2000), 400), 100);
+        assert_eq!(best_join(&[], &wave(0, 2000), 400), 0); // first block: nothing to match
+    }
+
+    #[test]
+    fn silence_stays_silent() {
+        let live = start(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"), "test-voice");
+        live.tx.send((48000, 0.0, vec![0.0; 24000])).unwrap(); // the fake voice would answer with a non-zero level
+        for _ in 0..200 {
+            if live.out.lock().unwrap().len() > 20000 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let out = live.out.lock().unwrap();
+        assert!(out.len() > 20000 && out.iter().all(|&x| x == 0.0), "{} samples, {}", out.len(), live.status.lock().unwrap());
     }
 
     #[test]
