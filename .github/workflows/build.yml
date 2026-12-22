@@ -13,14 +13,16 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2 # keeps compiled dependencies between runs: the bulk of the build time
       - run: cargo test --release
       - run: cargo build --release
       - name: AI voice on DirectML
         run: |
-          # ort's copy-dylibs leaves a symlink into its download cache: swap in the real file for the installer
+          # ort's copy-dylibs leaves a symlink into its download cache; copy the real file out for the installer.
+          # Don't touch the symlink itself: cargo would rebuild ort when it changes.
           $real = (Get-Item target/release/DirectML.dll).Target
-          Remove-Item target/release/DirectML.dll
-          Copy-Item $real target/release/DirectML.dll
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item $real dist/DirectML.dll
           # put it next to the test exe too, so the GPU path runs like it does for voice.exe
           $exe = cargo test --release --no-run --message-format=json | ConvertFrom-Json | Where-Object { $_.executable -and $_.profile.test } | Select-Object -First 1 -ExpandProperty executable
           Copy-Item $real (Join-Path (Split-Path $exe) DirectML.dll)
@@ -41,10 +43,10 @@ jobs:
           path: |
             dist/VoiceChangerSetup.exe
             target/release/voice.exe
-            target/release/DirectML.dll
+            dist/DirectML.dll
           retention-days: 7
       - if: startsWith(github.ref, 'refs/tags/v')
-        run: gh release create $env:GITHUB_REF_NAME dist/VoiceChangerSetup.exe target/release/voice.exe target/release/DirectML.dll --generate-notes; if (-not $?) { gh release upload $env:GITHUB_REF_NAME dist/VoiceChangerSetup.exe target/release/voice.exe target/release/DirectML.dll --clobber }
+        run: gh release create $env:GITHUB_REF_NAME dist/VoiceChangerSetup.exe target/release/voice.exe dist/DirectML.dll --generate-notes; if (-not $?) { gh release upload $env:GITHUB_REF_NAME dist/VoiceChangerSetup.exe target/release/voice.exe dist/DirectML.dll --clobber }
         env:
           GH_TOKEN: ${{ github.token }}
       # Real-Windows check-up: install VB-Cable with the app itself, loop audio through it, open the window.

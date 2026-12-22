@@ -22,5 +22,4 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["directm
 
 [profile.release]
 strip = true
-lto = true
-codegen-units = 1
+lto = "thin" # most of full LTO's gain at a fraction of the link time
