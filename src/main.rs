@@ -60,6 +60,7 @@ struct Saved {
     base: Option<Params>,
     ai_voice: String,
     ai_key: f32,
+    ai_auto: bool,
 }
 
 impl Default for Saved {
@@ -81,6 +82,7 @@ impl Default for Saved {
             base: None,
             ai_voice: String::new(),
             ai_key: 0.0,
+            ai_auto: true,
         }
     }
 }
@@ -221,6 +223,7 @@ impl App {
             monitor: saved.monitor_vol,
             favs: [None; 9],
             ai_key: saved.ai_key,
+            ai_auto: saved.ai_auto,
         }));
         let tab = PRESETS.iter().find(|x| x.2 == saved.params).map_or(GROUPS[0], |x| x.0).to_string();
         let mut app = Self {
@@ -1174,9 +1177,9 @@ impl App {
                 ui.add_space(8.0);
                 step(ui, 2, "Add voice models");
                 note(ui, "Drop RVC voice files (.onnx, or .pth / .zip from RVC and Applio: converted for you) on this window, or put .onnx files in the models folder. Only use voices you have the right to use.");
-                note(ui, "Starter voices: Woman 1-3 from ozada/onnx_rvc (MIT); Man 1-2 and Woman 4-5 from ampixa/nepali-rvc-voices-v1 (CC BY 4.0, data: ai4bharat/indicvoices_r).");
-                let missing: Vec<(String, String)> = ai::STARTER.iter().filter(|(n, _)| !self.ai_models.iter().any(|m| m == n)).map(|(n, url)| (format!("{n}.onnx"), url.to_string())).collect();
-                if !missing.is_empty() && self.ai_dl.lock().unwrap().is_empty() && btn(ui, Some(Icon::Download), &format!("Get {} starter voices (60-110 MB each)", missing.len()), Look::Soft).clicked() {
+                note(ui, "Starter voices: Woman 7-9, Man 3-4 and Man 6 from Nekochu/RVC-VCTK_Voice-sample (Apache 2.0, data: VCTK, CC BY 4.0); Woman 6 and Man 5 from Wismut (Apache 2.0); Woman 3 from ozada/onnx_rvc (MIT); Man 1-2 and Woman 4-5 from ampixa/nepali-rvc-voices-v1 (CC BY 4.0, data: ai4bharat/indicvoices_r).");
+                let missing: Vec<(String, String)> = ai::STARTER.iter().filter(|(n, _)| !self.ai_models.iter().any(|m| m == n)).map(|(n, url)| (format!("{n}.{}", url.rsplit('.').next().unwrap_or("onnx")), url.to_string())).collect();
+                if !missing.is_empty() && self.ai_dl.lock().unwrap().is_empty() && btn(ui, Some(Icon::Download), &format!("Get {} starter voices (55-115 MB each)", missing.len()), Look::Soft).clicked() {
                     self.download(ui.ctx(), missing);
                 }
                 if btn(ui, Some(Icon::Folder), "Open models folder", Look::Soft).clicked() {
@@ -1264,7 +1267,13 @@ impl App {
                     let st = self.links.ai.lock().unwrap().as_ref().map(|a| a.status.lock().unwrap().clone()).unwrap_or_default();
                     let (icon, color) = if st.contains("running on") { (Icon::Check, LIVE) } else if st.contains("Loading") { (Icon::Info, MUTED) } else { (Icon::Warning, WARN) };
                     icon_label(ui, icon, &st, color);
-                    slider(ui, &mut s.ai_key, -24.0..=24.0, "Pitch (semitones)", "+12 when a man uses a woman's model, -12 the other way.");
+                    let known = ai::natural_pitch(&self.ai_voice).is_some();
+                    if known {
+                        toggle(ui, &mut s.ai_auto, "Match pitch for me").on_hover_text("Listens to your voice and moves its pitch to where this voice sounds natural.");
+                    }
+                    if !(known && s.ai_auto) {
+                        slider(ui, &mut s.ai_key, -24.0..=24.0, "Pitch (semitones)", "+12 when a man uses a woman's model, -12 the other way.");
+                    }
                     note(ui, "Delay is about 0.3-0.5 s. Click the voice again, or pick a normal voice, to turn it off.");
                 });
             }
@@ -1390,7 +1399,7 @@ impl App {
                     for (name, m) in MIC_PRESETS {
                         let on = (m.lowcut, m.bass, m.presence, m.air, m.comp) == (s.mic.lowcut, s.mic.bass, s.mic.presence, s.mic.air, s.mic.comp);
                         if btn_sized(ui, None, name, Look::Chip(on), None, 13.0).clicked() {
-                            s.mic = Mic { gain: s.mic.gain, gate_db: s.mic.gate_db, denoise: s.mic.denoise, ..*m };
+                            s.mic = Mic { gain: s.mic.gain, gate_db: s.mic.gate_db, denoise: s.mic.denoise, voice_only: s.mic.voice_only, ..*m };
                         }
                     }
                 });
@@ -1399,11 +1408,12 @@ impl App {
             ui.columns(2, |c| {
                 card(&mut c[0], "Volume & noise", |ui| {
                     let mut on = s.mic.denoise > 0.0;
-                    if toggle(ui, &mut on, "Noise cancel (AI)").on_hover_text("DeepFilterNet3 AI: removes fans, keyboard, traffic, hum, dogs and people in the background. Adds 30 ms delay.").changed() {
+                    if toggle(ui, &mut on, "Noise cancel (AI)").on_hover_text("DeepFilterNet3 AI: removes fans, traffic, hum and dogs, and softens keys under your words. Adds 30 ms delay.").changed() {
                         s.mic.denoise = if on { 1.0 } else { 0.0 };
                     }
                     if on {
                         slider(ui, &mut s.mic.denoise, 0.05..=1.0, "Noise cancel", "Lower it if your voice sounds watery.");
+                        toggle(ui, &mut s.mic.voice_only, "Only my voice").on_hover_text("Silent unless you talk: stops keyboard and mouse clicks completely. Turn off to let laughs, coughs, singing or instruments through.");
                     }
                     slider(ui, &mut s.mic.gain, 0.0..=8.0, "Mic boost", "Raise if your voice is quiet.");
                     slider(ui, &mut s.mic.gate_db, -80.0..=-20.0, "Noise gate dB", "Mutes background noise between words. -80 = off.");
@@ -1415,7 +1425,7 @@ impl App {
                     slider(ui, &mut s.mic.presence, -12.0..=12.0, "Presence dB", "Clarity: makes words easier to understand.");
                     slider(ui, &mut s.mic.air, -12.0..=12.0, "Air dB", "Sparkle and crispness.");
                     if btn(ui, Some(Icon::Refresh), "Reset mic", Look::Ghost).clicked() {
-                        s.mic = Mic { gain: s.mic.gain, gate_db: s.mic.gate_db, denoise: s.mic.denoise, ..Mic::default() };
+                        s.mic = Mic { gain: s.mic.gain, gate_db: s.mic.gate_db, denoise: s.mic.denoise, voice_only: s.mic.voice_only, ..Mic::default() };
                     }
                 });
             });
@@ -1732,6 +1742,7 @@ impl eframe::App for App {
             base: Some(self.base),
             ai_voice: self.ai_voice.clone(),
             ai_key: s.ai_key,
+            ai_auto: s.ai_auto,
         };
         eframe::set_value(storage, eframe::APP_KEY, &saved);
     }

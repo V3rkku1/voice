@@ -15,17 +15,25 @@ use std::time::Instant;
 /// Speech encoders RVC models need, downloaded once. v2 models take 768 features, v1 models 256.
 pub const ENCODERS: [&str; 2] = ["vec-768-layer-12.onnx", "vec-256-layer-9.onnx"];
 pub const ENCODER_URL: &str = "https://huggingface.co/NaruseMioShirakana/MoeSS-SUBModel/resolve/main/";
-/// Voices offered as a one-click download. Not bundled: 60-110 MB each.
-/// Woman 1-3: Hugging Face ozada/onnx_rvc (MIT).
+/// Voices offered as a one-click download. Not bundled: 55-115 MB each. Picked by DNSMOS score and Whisper
+/// word errors on converted speech; the old Woman 1 and 2 scored worst and are gone.
+/// Woman 6, Man 5: Wismut/RVC_US_* (Apache 2.0). Woman 7-9, Man 3-4, 6: Nekochu/RVC-VCTK_Voice-sample
+/// (Apache 2.0, trained on the VCTK corpus, CC BY 4.0). Woman 3: ozada/onnx_rvc (MIT).
 /// Man 1-2, Woman 4-5: ampixa/nepali-rvc-voices-v1 (CC BY 4.0, trained on ai4bharat/indicvoices_r, CC BY 4.0).
-pub const STARTER: [(&str, &str); 7] = [
-    ("Woman 1", "https://huggingface.co/ozada/onnx_rvc/resolve/main/woman_1.onnx"),
-    ("Woman 2", "https://huggingface.co/ozada/onnx_rvc/resolve/main/woman_2.onnx"),
+pub const STARTER: [(&str, &str); 13] = [
+    ("Woman 6", "https://huggingface.co/Wismut/RVC_US_Female_1/resolve/main/Female_1.pth"),
+    ("Woman 7", "https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/resolve/main/F/p323/rmvpe/Fp323rmvpe.pth"),
+    ("Woman 8", "https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/resolve/main/F/p238/rmvpe/Fp238rmvpe.pth"),
+    ("Woman 9", "https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/resolve/main/F/p231/rmvpe/Fp231rmvpe.pth"),
     ("Woman 3", "https://huggingface.co/ozada/onnx_rvc/resolve/main/woman_3.onnx"),
-    ("Man 1", "https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/main/browser-dynamic-v1/models/ne_rvc_m01.dynamic.mixed.onnx"),
-    ("Man 2", "https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/main/browser-dynamic-v1/models/ne_rvc_m02.dynamic.mixed.onnx"),
     ("Woman 4", "https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/main/browser-dynamic-v1/models/ne_rvc_f01.dynamic.mixed.onnx"),
     ("Woman 5", "https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/main/browser-dynamic-v1/models/ne_rvc_f02.dynamic.mixed.onnx"),
+    ("Man 3", "https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/resolve/main/M/p311/Mp311.pth"),
+    ("Man 4", "https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/resolve/main/M/p274/Mp274.pth"),
+    ("Man 5", "https://huggingface.co/Wismut/RVC_US_Male_1/resolve/main/Male_1.pth"),
+    ("Man 6", "https://huggingface.co/Nekochu/RVC-VCTK_Voice-sample/resolve/main/M/p226/rmvpe/Mp226rmvpe.pth"),
+    ("Man 1", "https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/main/browser-dynamic-v1/models/ne_rvc_m01.dynamic.mixed.onnx"),
+    ("Man 2", "https://huggingface.co/ampixa/nepali-rvc-voices-v1/resolve/main/browser-dynamic-v1/models/ne_rvc_m02.dynamic.mixed.onnx"),
 ];
 
 const SR: usize = 16000; // model input rate
@@ -40,13 +48,21 @@ const MAX_OUT: f32 = 0.6; // seconds queued before old audio is dropped
 /// ONNX Runtime allows one environment per process: every voice shares it.
 pub static ENV: std::sync::LazyLock<Result<ort::environment::Environment, String>> = std::sync::LazyLock::new(|| ort::init().build().map_err(|e| e.to_string()));
 
-pub type Msg = (u32, f32, Vec<f32>); // device rate, pitch shift in semitones, mono mic samples
+pub type Msg = (u32, Option<f32>, Vec<f32>); // device rate, pitch shift in semitones (None: match the voice), mono mic samples
+
+/// Typical pitch in Hz of a voice, going by its name. None when the name doesn't say.
+pub fn natural_pitch(voice: &str) -> Option<f32> {
+    let name = voice.to_lowercase();
+    let is = |words: &[&str]| name.split(|c: char| !c.is_alphabetic()).any(|w| words.contains(&w));
+    if is(&["woman", "women", "female", "girl", "lady"]) { Some(205.0) } else if is(&["man", "men", "male", "guy", "boy"]) { Some(115.0) } else { None }
+}
 
 /// A running AI voice. The audio thread sends mic samples and pops converted ones.
 pub struct Live {
     pub tx: Sender<Msg>,
     pub out: Arc<Mutex<VecDeque<f32>>>,
     pub status: Arc<Mutex<String>>,
+    pub auto: bool, // the voice's natural pitch is known
 }
 
 /// Where AI voice files live: %APPDATA%\Voice Changer\models.
@@ -67,6 +83,7 @@ pub fn list(dir: &Path) -> Vec<String> {
 
 pub fn start(dir: &Path, voice: &str) -> Live {
     let (tx, rx) = channel();
+    let auto = natural_pitch(voice).is_some();
     let (out, status) = (Arc::new(Mutex::new(VecDeque::new())), Arc::new(Mutex::new("Loading AI voice…".to_string())));
     let (o, st, dir, voice) = (out.clone(), status.clone(), dir.to_path_buf(), voice.to_string());
     std::thread::spawn(move || {
@@ -74,7 +91,7 @@ pub fn start(dir: &Path, voice: &str) -> Live {
             *st.lock().unwrap() = format!("AI voice failed: {e}");
         }
     });
-    Live { tx, out, status }
+    Live { tx, out, status, auto }
 }
 
 /// GPU (DirectML) session when it works, else CPU. Also says which one runs, and why not the GPU.
@@ -105,11 +122,15 @@ struct Models {
     names: [&'static str; 3], // pitch-in-Hz, speaker and noise inputs: RVC WebUI and Applio exports name them differently
     rng: u32,
     diff: Vec<f32>,
+    goal: Option<f32>, // the voice's natural pitch
+    heard: Vec<f32>,   // your pitch so far, for matching it to the goal
 }
+
+const ENOUGH: usize = 1000; // pitch frames (10 ms) that settle the match, so it stops moving
 
 impl Models {
     /// Converts 16 kHz audio. Returns the new voice and its sample rate.
-    fn convert(&mut self, w: &[f32], key: f32) -> Result<(Vec<f32>, usize), Box<dyn Error>> {
+    fn convert(&mut self, w: &[f32], key: Option<f32>) -> Result<(Vec<f32>, usize), Box<dyn Error>> {
         let name = self.enc.inputs()[0].name().to_string();
         let out = self.enc.run(ort::inputs![name => Tensor::from_array(([1usize, 1, w.len()], w.to_vec()))?])?;
         let (shape, feats) = out[0].try_extract_tensor::<f32>()?;
@@ -120,13 +141,19 @@ impl Models {
         drop(out);
 
         let maxl = SR / 70; // lowest pitch tracked: 70 Hz
-        let shift = 2f32.powf(key / 12.0);
-        let pitchf: Vec<f32> = (0..n)
+        let mut pitchf: Vec<f32> = (0..n)
             .map(|i| {
                 let c = (i * HOP + HOP / 2).clamp(maxl, w.len() - maxl); // edge frames reuse the nearest full window
-                yin(&w[c - maxl..c + maxl], SR / 500, &mut self.diff).map_or(0.0, |p| SR as f32 / p * shift)
+                yin(&w[c - maxl..c + maxl], SR / 500, &mut self.diff).map_or(0.0, |p| SR as f32 / p)
             })
             .collect();
+        if self.heard.len() < ENOUGH {
+            self.heard.extend(pitchf.iter().filter(|&&f| f > 0.0));
+            self.heard.sort_by(f32::total_cmp);
+        }
+        let auto = || Some((12.0 * (self.goal? / self.heard.get(self.heard.len() / 2)?).log2()).round());
+        let shift = 2f32.powf(key.or_else(auto).unwrap_or(0.0) / 12.0);
+        pitchf.iter_mut().for_each(|f| *f *= shift);
         // RVC's coarse pitch: mel scale 50-1100 Hz mapped to 1..255, 1 = unvoiced.
         let mel = |f: f32| 1127.0 * (1.0 + f / 700.0).ln();
         let (lo, hi) = (mel(50.0), mel(1100.0));
@@ -168,6 +195,44 @@ fn best_join(tail: &[f32], new: &[f32], search: usize) -> usize {
     (0..=search).rev().max_by(|&a, &b| score(a).total_cmp(&score(b))).unwrap_or(0)
 }
 
+/// Silero voice detector (MIT, assets/silero-vad.onnx): true while someone talks, false for keys, clicks and fans.
+pub struct Vad {
+    model: Session,
+    down: Resample,
+    buf: Vec<f32>, // 64 old samples the model wants for context, then up to 512 new ones
+    state: Vec<f32>,
+    hold: u32, // blocks of 32 ms left before it counts as silence
+}
+
+impl Vad {
+    pub fn new() -> Result<Self, Box<dyn Error>> {
+        let env = ENV.as_ref().map_err(|e| e.clone())?;
+        let model = Session::builder(env)?.with_intra_threads(1)?.commit_from_memory(include_bytes!("../assets/silero-vad.onnx"))?;
+        Ok(Self { model, down: Resample::new(), buf: vec![0.0; 64], state: vec![0.0; 256], hold: 0 })
+    }
+
+    pub fn run(&mut self, x: f32, sr: f32) -> bool {
+        self.down.run(&[x], sr as usize, SR, &mut self.buf);
+        if self.buf.len() >= 64 + 512 {
+            let p = self.talk().unwrap_or(1.0); // if it ever fails, let the voice through
+            self.buf.drain(..512);
+            // Opens on likely speech; stays open 0.3 s past the last hint of it so word endings survive.
+            self.hold = if p > 0.2 || (p > 0.1 && self.hold > 0) { 9 } else { self.hold.saturating_sub(1) };
+        }
+        self.hold > 0
+    }
+
+    fn talk(&mut self) -> Result<f32, Box<dyn Error>> {
+        let out = self.model.run(ort::inputs![
+            "input" => Tensor::from_array(([1usize, 64 + 512], self.buf[..64 + 512].to_vec()))?,
+            "state" => Tensor::from_array(([2usize, 1, 128], std::mem::take(&mut self.state)))?,
+            "sr" => Tensor::from_array(([0usize; 0], vec![SR as i64]))?,
+        ])?;
+        self.state = out[1].try_extract_tensor::<f32>()?.1.to_vec();
+        Ok(out[0].try_extract_tensor::<f32>()?.1[0])
+    }
+}
+
 /// Linear resampler with an optional anti-alias low-pass in front.
 struct Resample {
     pos: f64,
@@ -207,10 +272,10 @@ fn worker(dir: &Path, voice: &str, rx: Receiver<Msg>, out: &Mutex<VecDeque<f32>>
     let (enc, _) = session(env, &enc_path)?;
     let applio = voice_model.inputs().iter().any(|i| i.name() == "nsff0");
     let names = if applio { ["nsff0", "sid", "noise"] } else { ["pitchf", "ds", "rnd"] };
-    let mut m = Models { enc, voice_model, names, rng: 0x9E37_79B9, diff: vec![0.0; SR / 70 + 1] };
+    let mut m = Models { enc, voice_model, names, rng: 0x9E37_79B9, diff: vec![0.0; SR / 70 + 1], goal: natural_pitch(voice), heard: vec![] };
     let (mut window, mut pending, mut tail) = (vec![0.0f32; WINDOW], Vec::new(), Vec::<f32>::new());
     // The first run is slow (the GPU compiles the model): do it before you talk. Also tells the voice's sample rate.
-    let mut osr = m.convert(&window, 0.0)?.1;
+    let mut osr = m.convert(&window, None)?.1;
     *status.lock().unwrap() = format!("AI voice running on {device}");
 
     let (mut down, mut up) = (Resample::new(), Resample::new());
@@ -282,7 +347,7 @@ mod tests {
         let sr = 48000;
         let tone: Vec<f32> = (0..sr * 2).map(|i| 0.3 * (std::f32::consts::TAU * 220.0 * i as f32 / sr as f32).sin()).collect();
         for c in tone.chunks(480) {
-            live.tx.send((sr as u32, 12.0, c.to_vec())).unwrap();
+            live.tx.send((sr as u32, Some(12.0), c.to_vec())).unwrap();
         }
         drop(live.tx);
         for _ in 0..200 {
@@ -335,13 +400,33 @@ mod tests {
         }
         let mut played = 0usize;
         for c in src.chunks(480) {
-            live.tx.send((sr as u32, 0.0, c.to_vec())).unwrap();
+            live.tx.send((sr as u32, Some(0.0), c.to_vec())).unwrap();
             std::thread::sleep(std::time::Duration::from_millis(10));
             played += live.out.lock().unwrap().drain(..).map(|x| x.abs()).filter(|&x| x > 0.01).count();
         }
         let st = live.status.lock().unwrap().clone();
         println!("{st}; {played} loud samples out");
         assert!(st.contains("running") && played > sr, "{st}, {played}");
+    }
+
+    #[test]
+    fn natural_pitch_reads_whole_words() {
+        assert_eq!(natural_pitch("Woman 3"), Some(205.0));
+        assert_eq!(natural_pitch("Male_1"), Some(115.0));
+        assert_eq!(natural_pitch("Megaman"), None);
+    }
+
+    /// Keys and clicks must not count as talking. Real speech is covered by hand (no recording in the repo).
+    #[test]
+    fn clicks_are_not_talking() {
+        let mut v = Vad::new().unwrap();
+        let mut seed = 1u32;
+        let opened = (0..96000).filter(|i| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let r = seed as f32 / u32::MAX as f32 - 0.5;
+            v.run(if i % 9000 < 300 { r * 0.8 } else { r * 0.002 }, 48000.0)
+        }).count();
+        assert_eq!(opened, 0);
     }
 
     #[test]
@@ -355,7 +440,7 @@ mod tests {
     #[test]
     fn silence_stays_silent() {
         let live = start(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"), "test-voice");
-        live.tx.send((48000, 0.0, vec![0.0; 24000])).unwrap(); // the fake voice would answer with a non-zero level
+        live.tx.send((48000, None, vec![0.0; 24000])).unwrap(); // the fake voice would answer with a non-zero level
         for _ in 0..200 {
             if live.out.lock().unwrap().len() > 20000 {
                 break;

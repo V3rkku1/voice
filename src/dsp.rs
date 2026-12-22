@@ -394,20 +394,21 @@ pub struct Mic {
     pub air: f32,
     pub comp: f32,
     pub denoise: f32, // DeepFilterNet3 noise cancel amount, 0 = off
+    pub voice_only: bool, // with noise cancel: mute whenever nobody talks
 }
 
 impl Default for Mic {
     fn default() -> Self {
-        Self { gain: 1.0, gate_db: -80.0, lowcut: 80.0, bass: 0.0, presence: 0.0, air: 0.0, comp: 0.3, denoise: 1.0 }
+        Self { gain: 1.0, gate_db: -80.0, lowcut: 80.0, bass: 0.0, presence: 0.0, air: 0.0, comp: 0.3, denoise: 1.0, voice_only: true }
     }
 }
 
 pub const MIC_PRESETS: &[(&str, Mic)] = &[
-    ("Natural", Mic { gain: 1.0, gate_db: -80.0, lowcut: 80.0, bass: 0.0, presence: 0.0, air: 0.0, comp: 0.3, denoise: 1.0 }),
-    ("Broadcast", Mic { gain: 1.0, gate_db: -80.0, lowcut: 90.0, bass: 3.0, presence: 3.0, air: 2.0, comp: 0.7, denoise: 1.0 }),
-    ("Bright", Mic { gain: 1.0, gate_db: -80.0, lowcut: 120.0, bass: -1.0, presence: 4.0, air: 5.0, comp: 0.4, denoise: 1.0 }),
-    ("Warm", Mic { gain: 1.0, gate_db: -80.0, lowcut: 60.0, bass: 4.0, presence: 1.0, air: -2.0, comp: 0.4, denoise: 1.0 }),
-    ("Cheap headset fix", Mic { gain: 1.0, gate_db: -80.0, lowcut: 150.0, bass: 5.0, presence: -2.0, air: 3.0, comp: 0.6, denoise: 1.0 }),
+    ("Natural", Mic { gain: 1.0, gate_db: -80.0, lowcut: 80.0, bass: 0.0, presence: 0.0, air: 0.0, comp: 0.3, denoise: 1.0, voice_only: true }),
+    ("Broadcast", Mic { gain: 1.0, gate_db: -80.0, lowcut: 90.0, bass: 3.0, presence: 3.0, air: 2.0, comp: 0.7, denoise: 1.0, voice_only: true }),
+    ("Bright", Mic { gain: 1.0, gate_db: -80.0, lowcut: 120.0, bass: -1.0, presence: 4.0, air: 5.0, comp: 0.4, denoise: 1.0, voice_only: true }),
+    ("Warm", Mic { gain: 1.0, gate_db: -80.0, lowcut: 60.0, bass: 4.0, presence: 1.0, air: -2.0, comp: 0.4, denoise: 1.0, voice_only: true }),
+    ("Cheap headset fix", Mic { gain: 1.0, gate_db: -80.0, lowcut: 150.0, bass: 5.0, presence: -2.0, air: 3.0, comp: 0.6, denoise: 1.0, voice_only: true }),
 ];
 
 /// Gain -> noise cancel -> rumble cut -> noise gate -> 3-band EQ -> compressor.
@@ -424,6 +425,8 @@ pub struct MicChain {
     ns_in: ndarray::Array2<f32>,
     ns_len: usize,
     ns_out: VecDeque<f32>,
+    vad: Option<crate::ai::Vad>, // None if it failed to load: everything passes
+    open: f32,
 }
 
 impl MicChain {
@@ -442,6 +445,8 @@ impl MicChain {
             ns_in: ndarray::Array2::zeros((1, 480)),
             ns_len: 0,
             ns_out: VecDeque::new(),
+            vad: crate::ai::Vad::new().ok(),
+            open: 1.0,
         }
     }
 
@@ -474,7 +479,13 @@ impl MicChain {
         let sr = self.sr;
         let mut y = x * m.gain;
         if m.denoise > 0.0 {
-            y = self.denoise(y, m.denoise.min(1.0));
+            // Loud key and mouse clicks can slip through the noise cancel. The detector hears the sound 30 ms
+            // before it leaves the noise cancel, so the gate opens in time for the first letter.
+            let talking = !m.voice_only || self.vad.as_mut().is_none_or(|v| v.run(y, sr));
+            let (target, secs) = if talking { (1.0, 0.004) } else { (0.0, 0.03) };
+            self.open += (target - self.open) / (secs * sr);
+            if self.open < 1e-3 { self.open = 0.0; }
+            y = self.denoise(y, m.denoise.min(1.0)) * self.open;
         } else if !self.ns_out.is_empty() {
             (self.ns_out, self.ns_len) = (VecDeque::new(), 0);
         }
@@ -870,7 +881,7 @@ mod tests {
     #[test]
     fn noise_cancel_removes_noise_keeps_voice() {
         let mut chain = MicChain::new(48000.0);
-        let m = Mic { comp: 0.0, ..Mic::default() };
+        let m = Mic { comp: 0.0, voice_only: false, ..Mic::default() }; // the buzz below is no real voice
         let mut seed = 1u32;
         let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
         // 1 s of hiss and keyboard-like clicks, then 1 s of the same with a buzzy 150 Hz "voice" on top (30 ms late out)
