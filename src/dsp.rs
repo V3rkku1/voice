@@ -1,6 +1,6 @@
 use std::f32::consts::PI;
 use std::f64::consts::PI as PI64;
-use nnnoiseless::DenoiseState;
+use deep_filter_rt::tract::DfTract;
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
@@ -383,7 +383,7 @@ pub struct Mic {
     pub presence: f32,
     pub air: f32,
     pub comp: f32,
-    pub denoise: f32, // RNNoise noise cancel amount, 0 = off
+    pub denoise: f32, // DeepFilterNet3 noise cancel amount, 0 = off
 }
 
 impl Default for Mic {
@@ -409,8 +409,10 @@ pub struct MicChain {
     air: Biquad,
     gate: Gate,
     env: f32,
-    ns: Option<Box<DenoiseState<'static>>>,
-    ns_in: Vec<f32>,
+    ns: Box<DfTract>,
+    ns_amount: f32,
+    ns_in: ndarray::Array2<f32>,
+    ns_len: usize,
     ns_out: VecDeque<f32>,
 }
 
@@ -424,33 +426,36 @@ impl MicChain {
             air: Biquad::default(),
             gate: Gate::default(),
             env: 0.0,
-            ns: None,
-            ns_in: Vec::with_capacity(DenoiseState::FRAME_SIZE),
+            // Loaded here (about 0.1 s), not in the audio callback, so turning it on never glitches.
+            ns: Box::new(DfTract::default()),
+            ns_amount: -1.0,
+            ns_in: ndarray::Array2::zeros((1, 480)),
+            ns_len: 0,
             ns_out: VecDeque::new(),
         }
     }
 
-    /// RNNoise works on 10 ms frames, so this adds 10 ms delay while on.
-    // shortcut: RNNoise is trained on 48 kHz; at 44.1 kHz it runs as-is and works a little worse. Resample if users report it.
+    /// DeepFilterNet3 (like Krisp, but open): 10 ms frames, 30 ms delay while on.
+    // shortcut: the model is trained on 48 kHz; at 44.1 kHz it runs as-is and works a little worse. Resample if users report it.
     fn denoise(&mut self, x: f32, amount: f32) -> f32 {
-        const F: usize = DenoiseState::FRAME_SIZE;
-        if self.ns.is_none() {
-            self.ns = Some(DenoiseState::new());
-            self.ns_out = std::iter::repeat_n(0.0, F).collect();
+        let hop = self.ns.hop_size;
+        if amount != self.ns_amount {
+            // Full strength removes everything that isn't voice; lower keeps some room sound (max cut in dB).
+            self.ns.set_atten_lim(if amount >= 1.0 { 100.0 } else { amount * 40.0 });
+            self.ns_amount = amount;
         }
-        self.ns_in.push(x);
-        if self.ns_in.len() == F {
-            let (mut input, mut out) = ([0f32; F], [0f32; F]);
-            for (d, s) in input.iter_mut().zip(&self.ns_in) {
-                *d = s * 32768.0; // RNNoise expects 16-bit sample range
+        if self.ns_out.is_empty() {
+            self.ns_out = std::iter::repeat_n(0.0, hop).collect();
+        }
+        self.ns_in[[0, self.ns_len]] = x;
+        self.ns_len += 1;
+        if self.ns_len == hop {
+            let mut out = ndarray::Array2::<f32>::zeros((1, hop));
+            if self.ns.process(self.ns_in.view(), out.view_mut()).is_err() {
+                out.assign(&self.ns_in); // keep the voice if the model ever fails
             }
-            if let Some(ns) = self.ns.as_mut() {
-                ns.process_frame(&mut out, &input);
-            }
-            for (o, i) in out.iter().zip(&self.ns_in) {
-                self.ns_out.push_back(o / 32768.0 * amount + i * (1.0 - amount));
-            }
-            self.ns_in.clear();
+            self.ns_out.extend(out.iter());
+            self.ns_len = 0;
         }
         self.ns_out.pop_front().unwrap_or(0.0)
     }
@@ -460,9 +465,8 @@ impl MicChain {
         let mut y = x * m.gain;
         if m.denoise > 0.0 {
             y = self.denoise(y, m.denoise.min(1.0));
-        } else if self.ns.is_some() {
-            (self.ns, self.ns_out) = (None, VecDeque::new());
-            self.ns_in.clear();
+        } else if !self.ns_out.is_empty() {
+            (self.ns_out, self.ns_len) = (VecDeque::new(), 0);
         }
         y = self.hp.run(y, HIGHPASS, m.lowcut.max(20.0), 0.0, sr);
         let threshold = if m.gate_db <= -80.0 { 0.0 } else { 10f32.powf(m.gate_db / 20.0) };
@@ -818,22 +822,31 @@ mod tests {
     }
 
     #[test]
-    fn noise_cancel_removes_hiss() {
+    fn noise_cancel_removes_noise_keeps_voice() {
         let mut chain = MicChain::new(48000.0);
         let m = Mic { comp: 0.0, ..Mic::default() };
         let mut seed = 1u32;
         let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len() as f32).sqrt();
-        let (mut input, mut out) = (vec![], vec![]);
-        for _ in 0..48000 {
+        // 1 s of hiss and keyboard-like clicks, then 1 s of the same with a buzzy 150 Hz "voice" on top (30 ms late out)
+        // syllables at 2 per second: a steady tone counts as noise to the model, like it should
+        let voice = |i: usize| {
+            let t = i as f32 / 48000.0;
+            (1..20).map(|h| (t * 150.0 * h as f32 * std::f32::consts::TAU).sin() / h as f32).sum::<f32>() * 0.1 * (t * 4.0 * std::f32::consts::PI).sin().max(0.0)
+        };
+        let (mut noise, mut out) = (vec![], vec![]);
+        for i in 0..96000 {
             seed ^= seed << 13;
             seed ^= seed >> 17;
             seed ^= seed << 5;
-            let x = (seed as f32 / u32::MAX as f32 - 0.5) * 0.1;
-            input.push(x);
-            out.push(chain.process(x, &m));
+            let r = seed as f32 / u32::MAX as f32 - 0.5;
+            let n = r * 0.06 + if i % 7000 < 200 { r * 0.8 } else { 0.0 };
+            noise.push(n);
+            out.push(chain.process(n + if i >= 48000 { voice(i) } else { 0.0 }, &m));
         }
-        let drop = 20.0 * (rms(&out[24000..]) / rms(&input[24000..])).log10();
-        assert!(drop < -12.0, "noise only dropped {drop:.1} dB");
+        let drop = 20.0 * (rms(&out[24000..48000]) / rms(&noise[24000..48000])).log10();
+        assert!(drop < -20.0, "noise only dropped {drop:.1} dB");
+        let kept = 20.0 * (rms(&out[72000..96000]) / rms(&(70560..94560).map(voice).collect::<Vec<_>>())).log10();
+        assert!(kept > -6.0, "voice dropped {kept:.1} dB");
     }
 
     #[test]

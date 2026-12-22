@@ -1300,7 +1300,7 @@ impl App {
             ui.columns(2, |c| {
                 card(&mut c[0], "Volume & noise", |ui| {
                     let mut on = s.mic.denoise > 0.0;
-                    if toggle(ui, &mut on, "Noise cancel (AI)").on_hover_text("Removes fans, keyboard, traffic and hum. Adds 10 ms delay.").changed() {
+                    if toggle(ui, &mut on, "Noise cancel (AI)").on_hover_text("DeepFilterNet3 AI: removes fans, keyboard, traffic, hum, dogs and people in the background. Adds 30 ms delay.").changed() {
                         s.mic.denoise = if on { 1.0 } else { 0.0 };
                     }
                     if on {

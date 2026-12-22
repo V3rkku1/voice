@@ -17,7 +17,7 @@ Live voice changer for Windows, written in Rust.
 - **Add on top**: stack Echo, Big room, Bad mic, Radio, Laggy, Robot or Chorus on any voice (e.g. Woman + Echo + Bad mic), then Save.
 - **Hear myself** switch in the sidebar: off = the voice still goes to Discord/games, you just don't hear it.
 - **Fine tune** every effect, save to **My voices**, share voices as `VOICE1:` codes (right-click a voice). 🎲 Random voice generator.
-- **Noise cancel (AI)**: RNNoise removes fans, keyboard, traffic and hum before the voice effect (on by default, adjustable).
+- **Noise cancel (AI)**: DeepFilterNet3 (an open, Krisp-style model) removes fans, keyboard, traffic, hum, dogs and background talk before the voice effect (on by default, adjustable, 30 ms delay).
 - **Mix two voices**: blend any two voices (e.g. Woman + Robot at 30%) in Fine tune, then save.
 - **My mic**: one-click Auto-tune (sets boost + noise gate), EQ (bass/presence/air), compressor, sound styles (Broadcast, Warm, Headset fix…).
 - **Test & record**: record up to 15 s, play it back with any voice or your real voice, save WAV, preview voices on click.
@@ -32,7 +32,7 @@ Live voice changer for Windows, written in Rust.
 Bump `version` in `Cargo.toml`, commit, then push a matching tag:
 
 ```
-git tag v0.8.2 && git push origin v0.8.2
+git tag v0.8.3 && git push origin v0.8.3
 ```
 
 GitHub Actions builds `VoiceChangerSetup.exe` + `voice.exe` and publishes the release. Every push also builds both: open the run under the Actions tab and download from **Artifacts**. The auto-updater needs the repo to be public.
