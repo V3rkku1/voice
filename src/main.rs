@@ -2,6 +2,7 @@
 // egui UI with painted icons (icons.rs). Skipped: tray icon, soundboard, AI voice models.
 mod ai;
 mod audio;
+mod convert;
 mod dsp;
 mod health;
 mod icons;
@@ -290,15 +291,35 @@ impl App {
         self.ai_voice = name.unwrap_or_default();
     }
 
-    /// Copies dropped .onnx files into the models folder.
-    fn add_ai_files(&mut self, files: &[std::path::PathBuf]) {
+    /// Copies dropped .onnx files into the models folder; converts .pth/.zip RVC checkpoints in the background.
+    fn add_ai_files(&mut self, files: &[std::path::PathBuf], ctx: &egui::Context) {
         let dir = ai::dir();
         let _ = std::fs::create_dir_all(&dir);
-        let onnx: Vec<_> = files.iter().filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("onnx"))).collect();
+        let ext = |f: &std::path::PathBuf| f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let onnx: Vec<_> = files.iter().filter(|f| ext(f) == "onnx").collect();
         let copied = onnx.iter().filter(|f| f.file_name().is_some_and(|n| std::fs::copy(f, dir.join(n)).is_ok())).count();
+        let pth: Vec<_> = files.iter().filter(|f| ext(f) == "pth" || ext(f) == "zip").cloned().collect();
         self.ai_models = ai::list(&dir);
         self.page = Page::Ai;
-        self.say(if onnx.is_empty() { "Only .onnx voice models can be added".to_string() } else { format!("Added {copied} AI voice file(s)") });
+        if !pth.is_empty() {
+            let (state, ctx) = (self.ai_dl.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let mut errors = vec![];
+                for f in pth {
+                    let name = f.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    *state.lock().unwrap() = format!("Converting {name}…");
+                    ctx.request_repaint();
+                    let r = std::fs::read(&f).map_err(|e| e.into()).and_then(|b| convert::convert(&b, &convert::TEMPLATES));
+                    if let Err(e) = r.and_then(|onnx| std::fs::write(dir.join(format!("{name}.onnx")), onnx).map_err(|e| e.into())) {
+                        errors.push(format!("{name}: {e}"));
+                    }
+                }
+                *state.lock().unwrap() = if errors.is_empty() { String::new() } else { format!("Couldn't convert {}", errors.join("; ")) };
+                ctx.request_repaint();
+            });
+        } else {
+            self.say(if onnx.is_empty() { "Drop .onnx, .pth or .zip voice models".to_string() } else { format!("Added {copied} AI voice file(s)") });
+        }
     }
 
     /// Downloads (file name to save, URL) pairs into the models folder with Windows' curl.exe, one by one.
@@ -1103,7 +1124,7 @@ impl App {
                 note(ui, "ContentVec from Hugging Face (GPL-3.0). Older v1 models need vec-256-layer-9.onnx in the models folder instead.");
                 ui.add_space(8.0);
                 step(ui, 2, "Add voice models");
-                note(ui, "Drop RVC voice files (.onnx) on this window, or put them in the models folder. Only use voices you have the right to use.");
+                note(ui, "Drop RVC voice files (.onnx, or .pth / .zip from RVC and Applio: converted for you) on this window, or put .onnx files in the models folder. Only use voices you have the right to use.");
                 note(ui, "Starter voices: Woman 1-3 from ozada/onnx_rvc (MIT); Man 1-2 and Woman 4-5 from ampixa/nepali-rvc-voices-v1 (CC BY 4.0, data: ai4bharat/indicvoices_r).");
                 let missing: Vec<(String, String)> = ai::STARTER.iter().filter(|(n, _)| !self.ai_models.iter().any(|m| m == n)).map(|(n, url)| (format!("{n}.onnx"), url.to_string())).collect();
                 if !missing.is_empty() && self.ai_dl.lock().unwrap().is_empty() && btn(ui, Some(Icon::Download), &format!("Get {} starter voices (60-110 MB each)", missing.len()), Look::Soft).clicked() {
@@ -1584,7 +1605,7 @@ impl eframe::App for App {
         }
         let dropped: Vec<_> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
         if !dropped.is_empty() {
-            self.add_ai_files(&dropped);
+            self.add_ai_files(&dropped, ui.ctx());
         }
 
         // Only write back if the UI changed something, so hotkey changes made meanwhile survive.

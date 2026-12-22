@@ -36,7 +36,7 @@ const FADE: f32 = 0.04; // seconds of crossfade between blocks
 const MAX_OUT: f32 = 0.6; // seconds queued before old audio is dropped
 
 /// ONNX Runtime allows one environment per process: every voice shares it.
-static ENV: std::sync::LazyLock<Result<ort::environment::Environment, String>> = std::sync::LazyLock::new(|| ort::init().build().map_err(|e| e.to_string()));
+pub static ENV: std::sync::LazyLock<Result<ort::environment::Environment, String>> = std::sync::LazyLock::new(|| ort::init().build().map_err(|e| e.to_string()));
 
 pub type Msg = (u32, f32, Vec<f32>); // device rate, pitch shift in semitones, mono mic samples
 
