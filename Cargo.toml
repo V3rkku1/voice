@@ -19,6 +19,7 @@ serde_json = "1.0.157"
 winresource = "0.1.34"
 
 [target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com"] } # default mic switch; already pulled in by cpal
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["directml"] }
 
 [profile.release]

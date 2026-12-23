@@ -40,6 +40,11 @@ pub fn is_cable(name: &str) -> bool {
     name.contains("CABLE Input") || name.contains("VB-Audio Virtual Cable") && !name.contains("CABLE Output")
 }
 
+/// VB-Cable's recording side: what Discord and games listen to.
+pub fn is_cable_mic(name: &str) -> bool {
+    name.contains("CABLE Output") || name.contains("VB-Audio Virtual Cable")
+}
+
 fn speakers(name: &str) -> bool {
     let n = name.to_lowercase();
     n.contains("speaker") && !n.contains("headphone") && !n.contains("headset") && !is_cable(name)

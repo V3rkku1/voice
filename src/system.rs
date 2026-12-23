@@ -1,4 +1,4 @@
-// Windows helpers via built-in tools (PowerShell, reg, curl). Skipped: winreg/windows crates.
+// Windows helpers, mostly via built-in tools (PowerShell, reg, curl). Skipped: winreg.
 use std::process::Command;
 
 /// Command with no console window flashing up.
@@ -69,6 +69,95 @@ pub fn set_startup(on: bool) {
     } else {
         hidden("reg").args(["delete", RUN_KEY, "/v", "VoiceChanger", "/f"]).output()
     };
+}
+
+/// Endpoint IDs of the real default mic while the cable stands in for it. On disk so a crash can't lose them.
+fn mic_file() -> std::path::PathBuf {
+    crate::ai::dir().with_file_name("real-mic.txt")
+}
+
+/// Windows' default mic (or speakers) as an endpoint ID, for a role: 0 = normal, 2 = calls.
+pub fn default_device(mic: bool, role: i32) -> Option<String> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::{Media::Audio::*, System::Com::*};
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED); // an error means COM already runs on this thread: fine
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let id = all.GetDefaultAudioEndpoint(if mic { eCapture } else { eRender }, ERole(role)).ok()?.GetId().ok()?;
+        let s = id.to_string().ok();
+        CoTaskMemFree(Some(id.0 as _));
+        s
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (mic, role);
+        None
+    }
+}
+
+/// Makes an endpoint the Windows default for a role. Undocumented but unchanged since Windows 7:
+/// the Sound control panel and every audio switcher use this same interface. No admin needed.
+pub fn set_default_device(id: &str, role: i32) -> Result<(), String> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Com::*;
+        use windows::core::{GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR};
+        const CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+        const POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+        const SET_DEFAULT_ENDPOINT: usize = 13; // place in the method table: 3 of IUnknown, then 10 others
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let client: IUnknown = CoCreateInstance(&CLIENT, None, CLSCTX_ALL).map_err(|e| e.message())?;
+        let mut raw = std::ptr::null_mut();
+        client.query(&POLICY_CONFIG, &mut raw).ok().map_err(|e| e.message())?;
+        let config = IUnknown::from_raw(raw); // releases it when done
+        let table = *(config.as_raw() as *const *const usize);
+        let set: unsafe extern "system" fn(*mut std::ffi::c_void, PCWSTR, i32) -> HRESULT = std::mem::transmute(*table.add(SET_DEFAULT_ENDPOINT));
+        let id = HSTRING::from(id);
+        set(config.as_raw(), PCWSTR(id.as_ptr()), role).ok().map_err(|e| e.message())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (id, role);
+        Err("Windows only".into())
+    }
+}
+
+/// While this lives, the given mic is the Windows default, so apps set to "Default" use it. Dropping it puts the real mic back.
+pub struct DefaultMic;
+
+impl DefaultMic {
+    pub fn take(id: &str) -> Result<Self, String> {
+        let old = [0, 2].map(|role| default_device(true, role).unwrap_or_default());
+        if old.iter().any(|o| o != id) {
+            let _ = std::fs::create_dir_all(crate::ai::dir());
+            std::fs::write(mic_file(), format!("{id}\n{}\n{}", old[0], old[1])).map_err(|e| e.to_string())?;
+        }
+        let guard = Self; // from here on a failure also restores
+        for role in 0..3 {
+            set_default_device(id, role)?;
+        }
+        Ok(guard)
+    }
+}
+
+impl Drop for DefaultMic {
+    fn drop(&mut self) {
+        restore_mic();
+    }
+}
+
+/// Puts the real default mic back, also after a crash. A default you picked yourself meanwhile is left alone.
+pub fn restore_mic() {
+    let Ok(text) = std::fs::read_to_string(mic_file()) else { return };
+    let ids: Vec<&str> = text.lines().collect();
+    if let [cable, normal, calls] = ids[..] {
+        for (role, old) in [(0, normal), (1, normal), (2, calls)] {
+            if !old.is_empty() && default_device(true, role).as_deref() == Some(cable) {
+                let _ = set_default_device(old, role);
+            }
+        }
+    }
+    let _ = std::fs::remove_file(mic_file());
 }
 
 /// Open a folder, web page or Windows Settings page (e.g. "ms-settings:privacy-microphone").

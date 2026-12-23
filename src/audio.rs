@@ -34,11 +34,12 @@ pub struct Stats {
     pub max_raw_db: f32,
     pub talk_db: f32,      // loudest speech lately, after boost but before gate/noise cancel: decays slowly
     pub raw_floor_db: f32, // background noise at the same point
+    pub speech: (f64, f64), // since reset: summed power and count of samples heard while you talked, before mic boost
 }
 
 impl Default for Stats {
     fn default() -> Self {
-        Self { last: None, level_db: -100.0, recent_db: -100.0, floor_db: -60.0, clips: 0.0, min_raw_db: 0.0, max_raw_db: -100.0, talk_db: -100.0, raw_floor_db: -60.0 }
+        Self { last: None, level_db: -100.0, recent_db: -100.0, floor_db: -60.0, clips: 0.0, min_raw_db: 0.0, max_raw_db: -100.0, talk_db: -100.0, raw_floor_db: -60.0, speech: (0.0, 0.0) }
     }
 }
 
@@ -73,8 +74,25 @@ pub fn outputs() -> Vec<String> {
     names(cpal::default_host().output_devices())
 }
 
-fn input_device(name: &str) -> Result<cpal::Device, Box<dyn Error>> {
+fn is_device(d: &cpal::Device, id: &Option<String>) -> bool {
+    id.is_some() && d.id().ok().map(|i| i.id().to_string()) == *id
+}
+
+/// `pin`: a fixed device even for "System default", because that one follows Windows and Windows is about to point at the cable.
+/// Never the cable itself (its installer likes to make itself the default): the app would hear only its own output.
+fn input_device(name: &str, pin: bool) -> Result<cpal::Device, Box<dyn Error>> {
     let host = cpal::default_host();
+    if name == SYSTEM_DEFAULT {
+        let id = crate::system::default_device(true, 0);
+        let all: Vec<_> = host.input_devices()?.collect();
+        let default = all.iter().position(|d| is_device(d, &id));
+        let cable = |i: usize| crate::health::is_cable_mic(&device_name(&all[i]));
+        if default.is_some_and(|i| pin || cable(i)) {
+            if let Some(i) = default.filter(|&i| !cable(i)).or_else(|| (0..all.len()).find(|&i| !cable(i))) {
+                return Ok(all[i].clone());
+            }
+        }
+    }
     let found = if name == SYSTEM_DEFAULT { host.default_input_device() } else { host.input_devices()?.find(|d| device_name(d) == name) };
     Ok(found.ok_or("Microphone not found. Press ↻ in Setup.")?)
 }
@@ -83,6 +101,27 @@ fn output_device(name: &str) -> Result<cpal::Device, Box<dyn Error>> {
     let host = cpal::default_host();
     let found = if name == SYSTEM_DEFAULT { host.default_output_device() } else { host.output_devices()?.find(|d| device_name(d) == name) };
     Ok(found.ok_or("Output not found. Press ↻ in Setup.")?)
+}
+
+/// Where you listen: like output_device, but "System default" is never the cable (your voice would go to Discord twice).
+fn listen_device(name: &str) -> Result<cpal::Device, Box<dyn Error>> {
+    if name == SYSTEM_DEFAULT {
+        let id = crate::system::default_device(false, 0);
+        let cable = |d: &cpal::Device| crate::health::is_cable(&device_name(d));
+        let all: Vec<_> = cpal::default_host().output_devices()?.collect();
+        if all.iter().any(|d| is_device(d, &id) && cable(d)) {
+            if let Some(d) = all.into_iter().find(|d| !cable(d)) {
+                return Ok(d);
+            }
+        }
+    }
+    output_device(name)
+}
+
+/// The cable's recording side as an endpoint ID.
+fn cable_mic() -> Option<String> {
+    let all: Vec<_> = cpal::default_host().input_devices().ok()?.collect();
+    all.iter().find(|d| crate::health::is_cable_mic(&device_name(d)))?.id().ok().map(|i| i.id().to_string())
 }
 
 /// A one-off glitch (xrun) is not worth a banner; real failures are.
@@ -97,6 +136,7 @@ fn db(x: f32) -> f32 {
 }
 
 pub struct Engine {
+    pub default_mic: Option<crate::system::DefaultMic>, // Some: apps set to "Default" hear the changed voice
     _streams: Vec<cpal::Stream>,
 }
 
@@ -109,17 +149,20 @@ pub struct Links {
     pub ai: Arc<Mutex<Option<crate::ai::Live>>>, // Some: an AI voice replaces the effects
 }
 
-pub fn start(input: &str, output: &str, monitor: Option<&str>, l: &Links) -> Result<Engine, Box<dyn Error>> {
-    let inp = input_device(input)?;
+/// `as_mic`: when sending to the cable, also make it the Windows default mic for as long as the engine runs.
+pub fn start(input: &str, output: &str, monitor: Option<&str>, as_mic: bool, l: &Links) -> Result<Engine, Box<dyn Error>> {
+    crate::system::restore_mic(); // left over from a crash
+    let as_mic = as_mic && crate::health::is_cable(output);
+    let inp = input_device(input, as_mic)?;
     let ic: cpal::StreamConfig = inp.default_input_config()?.into();
     let (in_ch, sr) = (ic.channels as usize, ic.sample_rate);
     let max_queue = sr as usize / 20; // cap latency at 50 ms
 
     let main_q: Queue = Default::default();
     let mon_q: Option<Queue> = monitor.filter(|&m| m != output).map(|_| Default::default());
-    let mut streams = vec![open_output(output, main_q.clone(), sr, &l.error)?];
+    let mut streams = vec![open_output(output_device(output)?, main_q.clone(), sr, &l.error)?];
     if let (Some(m), Some(q)) = (monitor, &mon_q) {
-        streams.push(open_output(m, q.clone(), sr, &l.error)?);
+        streams.push(open_output(listen_device(m)?, q.clone(), sr, &l.error)?);
     }
     l.lab.lock().unwrap().sr = sr;
     *l.stats.lock().unwrap() = Stats { last: Some(Instant::now()), ..Stats::default() };
@@ -188,6 +231,9 @@ pub fn start(input: &str, output: &str, monitor: Option<&str>, l: &Links) -> Res
             st.clips = st.clips * 0.98 + clipped as f32;
             st.min_raw_db = st.min_raw_db.min(raw_db);
             st.max_raw_db = st.max_raw_db.max(raw_db);
+            if chain.talking {
+                st.speech = (st.speech.0 + raw_sum as f64, st.speech.1 + n as f64);
+            }
             let (talk, secs) = (raw_db + db(s.mic.gain), n / sr as f32);
             st.talk_db = talk.max(st.talk_db - 0.3 * secs); // falls 0.3 dB/s: pauses don't count as "quiet"
             st.raw_floor_db = if talk < st.raw_floor_db { talk } else { st.raw_floor_db + 0.2 * secs };
@@ -197,11 +243,11 @@ pub fn start(input: &str, output: &str, monitor: Option<&str>, l: &Links) -> Res
     )?;
     istream.play()?;
     streams.push(istream);
-    Ok(Engine { _streams: streams })
+    let default_mic = cable_mic().filter(|_| as_mic).and_then(|id| crate::system::DefaultMic::take(&id).ok());
+    Ok(Engine { default_mic, _streams: streams })
 }
 
-fn open_output(name: &str, q: Queue, in_rate: u32, error: &Arc<Mutex<String>>) -> Result<cpal::Stream, Box<dyn Error>> {
-    let out = output_device(name)?;
+fn open_output(out: cpal::Device, q: Queue, in_rate: u32, error: &Arc<Mutex<String>>) -> Result<cpal::Stream, Box<dyn Error>> {
     let oc: cpal::StreamConfig = out.default_output_config()?.into();
     let (ch, step) = (oc.channels as usize, in_rate as f64 / oc.sample_rate as f64);
     let mut pos = 0.0f64;
@@ -236,7 +282,7 @@ fn open_output(name: &str, q: Queue, in_rate: u32, error: &Arc<Mutex<String>>) -
 
 /// Plays a finished clip once on the named output. Keep the stream alive while it plays.
 pub fn play(device: &str, samples: Vec<f32>, sr: u32) -> Result<cpal::Stream, Box<dyn Error>> {
-    open_output(device, Arc::new(Mutex::new(samples.into())), sr, &Arc::new(Mutex::new(String::new())))
+    open_output(listen_device(device)?, Arc::new(Mutex::new(samples.into())), sr, &Arc::new(Mutex::new(String::new())))
 }
 
 /// 16-bit mono PCM WAV file bytes.
@@ -309,7 +355,9 @@ mod tests {
         let shared = Shared { p: Params::default(), preset: 0, mic: Mic { denoise: 0.0, ..Mic::default() }, volume: 0.0, bypass: true, monitor: 0.0, favs: [None; 9], ai_key: 0.0, ai_auto: false };
         let links = Links { shared: Arc::new(Mutex::new(shared)), level: Default::default(), stats: Default::default(), lab: Default::default(), error: Default::default(), ai: Default::default() };
         // volume 0: the engine's own output also goes to CABLE Input and must not feed back
-        let _engine = start(&cable_out, &cable_in, None, &links).unwrap();
+        let _engine = start(&cable_out, &cable_in, None, true, &links).unwrap();
+        assert!(_engine.default_mic.is_some(), "couldn't make the cable the default mic");
+        assert_eq!(crate::system::default_device(true, 2), cable_mic());
         let sr = links.lab.lock().unwrap().sr;
         let tone = (0..sr * 2).map(|i| 0.3 * (std::f32::consts::TAU * 220.0 * i as f32 / sr as f32).sin()).collect();
         let _play = play(&cable_in, tone, sr).unwrap();
@@ -324,5 +372,18 @@ mod tests {
         println!("sr {sr}, recorded {} samples, rms {rms:.3}, {hz:.0} Hz", clip.len());
         assert!(clip.len() > sr as usize / 2 && rms > 0.05, "cable delivered no sound");
         assert!((hz - 220.0).abs() < 15.0, "tone came back at {hz} Hz");
+    }
+
+    /// Default-device switching on real Windows. VB-Cable has two playback ends, so swap those: the runner has only one mic.
+    #[test]
+    #[ignore]
+    fn windows_default_device_can_be_switched() {
+        let ids: Vec<String> = cpal::default_host().output_devices().unwrap().map(|d| d.id().unwrap().id().to_string()).collect();
+        println!("{ids:?}");
+        let old = crate::system::default_device(false, 0).expect("no default output");
+        for id in ids.iter().chain([&old]) {
+            crate::system::set_default_device(id, 0).unwrap();
+            assert_eq!(crate::system::default_device(false, 0).as_ref(), Some(id));
+        }
     }
 }

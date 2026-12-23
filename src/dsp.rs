@@ -48,7 +48,7 @@ pub const PRESETS: &[(&str, &str, Params)] = &[
     ("Realistic", "Deep host", Params { pitch: 0.85, formant: 0.95, tone_hz: 120.0, tone_db: 4.0, drive: 8.0, ..N }),
     ("Realistic", "Soft woman", Params { pitch: 1.55, formant: 1.15, tone_hz: 3000.0, tone_db: -3.0, highcut: 9000.0, ..N }),
     ("Realistic", "Baritone", Params { pitch: 0.7, formant: 0.9, tone_hz: 150.0, tone_db: 2.0, ..N }),
-    ("Realistic", "Bright woman", Params { pitch: 2.0, formant: 1.05, lowcut: 300.0, highcut: 6000.0, tone_hz: 3000.0, tone_db: 2.0, ..N }),
+    ("Realistic", "Bright woman", Params { pitch: 1.7, formant: 1.2, lowcut: 120.0, tone_hz: 3000.0, tone_db: 3.0, ..N }),
     ("Realistic", "Husky woman", Params { pitch: 1.45, formant: 1.1, drive: 12.0, tone_hz: 400.0, tone_db: 3.0, ..N }),
     ("Characters", "Sponge", Params { pitch: 1.4, formant: 1.25, wobble: 0.01, tone_hz: 1500.0, tone_db: 8.0, lowcut: 200.0, ..N }),
     ("Characters", "Duck", Params { pitch: 1.15, formant: 1.7, robot: 0.2, robot_hz: 60.0, drive: 20.0, tone_hz: 2000.0, tone_db: 10.0, lowcut: 500.0, ..N }),
@@ -288,12 +288,16 @@ impl Psola {
             }
             let gain = 1.0 / ratio.max(1.0); // grains overlap `ratio` times when shifting up
             while self.amark + tp / 2.0 < c {
-                // Next mark one period on, snapped to the strongest peak nearby so grains centre on voice pulses.
+                // Next mark one period on, moved to where the wave best matches the last grain: peaks alone jitter, heard as roughness.
                 let guess = (self.amark + tp) as i64;
                 let r = (tp / 4.0) as i64;
-                self.amark = (guess - r..=guess + r)
-                    .max_by(|&a, &b| self.inb[a.rem_euclid(RING) as usize].abs().total_cmp(&self.inb[b.rem_euclid(RING) as usize].abs()))
-                    .unwrap() as f64;
+                let (last, half) = (self.amark as i64, (tp / 2.0) as i64);
+                let at = |i: i64| self.inb[i.rem_euclid(RING) as usize];
+                let score = |m: i64| {
+                    let (dot, energy) = (-half..half).step_by(4).fold((0.0, 1e-9f32), |(d, e), j| (d + at(last + j) * at(m + j), e + at(m + j).powi(2)));
+                    dot / energy.sqrt()
+                };
+                self.amark = (guess - r..=guess + r).map(|m| (score(m), m)).max_by(|a, b| a.0.total_cmp(&b.0)).map_or(guess, |x| x.1) as f64;
             }
             for j in (c - tp).ceil() as i64..=(c + tp).floor() as i64 {
                 let k = j as f64 - c;
@@ -427,6 +431,7 @@ pub struct MicChain {
     ns_out: VecDeque<f32>,
     vad: Option<crate::ai::Vad>, // None if it failed to load: everything passes
     open: f32,
+    pub talking: bool, // the voice detector hears you
 }
 
 impl MicChain {
@@ -447,6 +452,7 @@ impl MicChain {
             ns_out: VecDeque::new(),
             vad: crate::ai::Vad::new().ok(),
             open: 1.0,
+            talking: false,
         }
     }
 
@@ -478,11 +484,11 @@ impl MicChain {
     pub fn process(&mut self, x: f32, m: &Mic) -> f32 {
         let sr = self.sr;
         let mut y = x * m.gain;
+        self.talking = self.vad.as_mut().is_none_or(|v| v.run(y, sr));
         if m.denoise > 0.0 {
             // Loud key and mouse clicks can slip through the noise cancel. The detector hears the sound 30 ms
             // before it leaves the noise cancel, so the gate opens in time for the first letter.
-            let talking = !m.voice_only || self.vad.as_mut().is_none_or(|v| v.run(y, sr));
-            let (target, secs) = if talking { (1.0, 0.004) } else { (0.0, 0.03) };
+            let (target, secs) = if self.talking || !m.voice_only { (1.0, 0.004) } else { (0.0, 0.03) };
             self.open += (target - self.open) / (secs * sr);
             if self.open < 1e-3 { self.open = 0.0; }
             y = self.denoise(y, m.denoise.min(1.0)) * self.open;
@@ -597,6 +603,7 @@ pub struct Effects {
     muted: bool,
     dry: Vec<f32>,
     dw: usize,
+    power: [f32; 3], // your voice now (20 ms), your voice lately, changed voice lately
 }
 
 impl Effects {
@@ -617,6 +624,7 @@ impl Effects {
             rng: 0x1234_5678, gap_left: 0, muted: false,
             dry: vec![0.0; Psola::new(sr).delay as usize + 1], // dry copy delayed to line up with pitch shifter
             dw: 0,
+            power: [0.0, 1e-7, 1e-7],
         }
     }
 
@@ -679,6 +687,16 @@ impl Effects {
         }
         y = self.hp.run(y, HIGHPASS, p.lowcut, 0.0, self.sr);
         y = self.lp.run(y, LOWPASS, p.highcut, 0.0, self.sr);
+
+        // Every voice as loud as you are: drive and EQ made some 15 dB louder and others 7 dB quieter.
+        // Learns only while you talk, so pauses and echo tails don't pump.
+        let [now, before, after] = &mut self.power;
+        *now += (dry * dry - *now) / (0.02 * self.sr);
+        if *now > 1e-5 {
+            *before += (dry * dry - *before) / (0.4 * self.sr);
+            *after += (y * y - *after) / (0.4 * self.sr);
+        }
+        y *= (*before / *after).sqrt().clamp(0.05, 3.0);
 
         // Bad mic: low sample rate, few bits, hiss, connection dropouts.
         if self.hold_n == 0 { self.held = y; }
@@ -812,6 +830,17 @@ mod tests {
         for (_, name, params) in PRESETS {
             let d = run(*params, |i| (i as f32 * 0.05).sin() * 0.8);
             assert!(d.iter().all(|y| y.is_finite() && y.abs() < 4.0), "{name} blew up");
+        }
+    }
+
+    #[test]
+    fn voices_are_equally_loud() {
+        let mut src = buzz(120.0, 0.97);
+        let k = 0.1 / rms(&src); // speech level: some voices add a fixed hiss
+        src.iter_mut().for_each(|x| *x *= k);
+        for (_, name, p) in PRESETS.iter().filter(|x| x.2.dropout == 0.0) {
+            let db = 20.0 * (rms(&run(*p, |i| src[i])[12000..]) / rms(&src[24000..])).log10();
+            assert!(db.abs() < 3.5, "{name} is {db:.1} dB off");
         }
     }
 

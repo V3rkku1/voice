@@ -61,6 +61,7 @@ struct Saved {
     ai_voice: String,
     ai_key: f32,
     ai_auto: bool,
+    as_mic: bool,
 }
 
 impl Default for Saved {
@@ -83,6 +84,7 @@ impl Default for Saved {
             ai_voice: String::new(),
             ai_key: 0.0,
             ai_auto: true,
+            as_mic: true,
         }
     }
 }
@@ -198,6 +200,7 @@ struct App {
     ai_dl: Arc<Mutex<String>>, // speech encoder download progress, empty when idle
     hub: Arc<Mutex<(Option<Vec<hub::Hit>>, String)>>, // voice search listing once loaded, and its status
     hub_q: String,
+    as_mic: bool, // make the cable the Windows default mic while the voice is on
 }
 
 /// Index of a saved device name, or 0 ("System default") if it's gone.
@@ -213,6 +216,7 @@ impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         style(&cc.egui_ctx);
         update::cleanup_old();
+        system::restore_mic(); // if the app was killed last time
         let saved: Saved = cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default();
         let shared = Arc::new(Mutex::new(Shared {
             p: saved.params,
@@ -268,12 +272,13 @@ impl App {
             ai_dl: Default::default(),
             hub: Default::default(),
             hub_q: String::new(),
+            as_mic: saved.as_mic,
         };
         if app.ai_models.contains(&saved.ai_voice) {
             app.set_ai(Some(saved.ai_voice));
         }
         app.refresh(&saved.input, &saved.output, &saved.monitor_dev);
-        app.hotkeys = hotkeys(app.links.shared.clone(), cc.egui_ctx.clone());
+        app.hotkeys = hotkeys(app.links.shared.clone(), app.links.ai.clone(), cc.egui_ctx.clone());
 
         let (state, ctx) = (app.update.clone(), cc.egui_ctx.clone());
         // Checks at start and every 6 hours: the app often stays open in the tray for days.
@@ -324,7 +329,7 @@ impl App {
         if self.engine.take().is_none() {
             let (input, output) = (name_of(&self.inputs, self.input), name_of(&self.outputs, self.output));
             let monitor = self.monitor_on.then(|| name_of(&self.outputs, self.monitor_dev));
-            match audio::start(&input, &output, monitor.as_deref(), &self.links) {
+            match audio::start(&input, &output, monitor.as_deref(), self.as_mic, &self.links) {
                 Ok(e) => {
                     self.engine = Some(e);
                     self.live_since = Instant::now();
@@ -447,21 +452,24 @@ impl App {
         let mut st = self.links.stats.lock().unwrap();
         st.min_raw_db = 0.0;
         st.max_raw_db = -100.0;
+        st.speech = (0.0, 0.0);
         drop(st);
         self.autotune = Some(Instant::now());
         self.autotune_msg.clear();
         self.page = Page::Mic;
     }
 
-    /// After 5 s of talking: boost so speech sits near -20 dB, gate just above the room noise.
+    /// After 5 s of talking: boost so speech averages -26 dB (peaks near -10), gate just above the room noise.
     fn finish_autotune(&mut self, s: &mut Shared) {
         let st = *self.links.stats.lock().unwrap();
         self.autotune = None;
-        if st.max_raw_db < -60.0 {
+        // Only what the voice detector took for speech: one key click used to set the boost far too low.
+        let speech_db = 10.0 * (st.speech.0 / st.speech.1.max(1.0) + 1e-12).log10() as f32;
+        if speech_db < -70.0 || st.speech.1 < 0.5 * self.links.lab.lock().unwrap().sr as f64 {
             self.autotune_msg = "Didn't hear you. Check your mic in Setup, then try again.".into();
             return;
         }
-        let gain = 10f32.powf((-20.0 - st.max_raw_db) / 20.0).clamp(0.25, 8.0);
+        let gain = 10f32.powf((-26.0 - speech_db) / 20.0).clamp(0.25, 8.0);
         let g = 20.0 * gain.log10();
         let noise = st.min_raw_db + g;
         // Noise cancel already removes room noise; a gate on top would only chop quiet words.
@@ -513,7 +521,7 @@ impl App {
 
 /// Ctrl+Alt+V effect on/off, Ctrl+Alt+Left/Right previous/next voice, Ctrl+Alt+1..9 My voices.
 /// Handled on the message thread, so they work while a game has focus.
-fn hotkeys(shared: Arc<Mutex<Shared>>, ctx: egui::Context) -> Option<GlobalHotKeyManager> {
+fn hotkeys(shared: Arc<Mutex<Shared>>, ai: Arc<Mutex<Option<ai::Live>>>, ctx: egui::Context) -> Option<GlobalHotKeyManager> {
     let m = GlobalHotKeyManager::new().ok()?;
     let mods = Some(Modifiers::CONTROL | Modifiers::ALT);
     let [toggle, prev, next] = [Code::KeyV, Code::ArrowLeft, Code::ArrowRight].map(|c| HotKey::new(mods, c));
@@ -527,7 +535,7 @@ fn hotkeys(shared: Arc<Mutex<Shared>>, ctx: egui::Context) -> Option<GlobalHotKe
             return;
         }
         let mut s = shared.lock().unwrap();
-        let n = PRESETS.len();
+        let (n, old) = (PRESETS.len(), s.p);
         if e.id == toggle.id() {
             s.bypass = !s.bypass;
         } else if e.id == next.id() || e.id == prev.id() {
@@ -539,6 +547,11 @@ fn hotkeys(shared: Arc<Mutex<Shared>>, ctx: egui::Context) -> Option<GlobalHotKe
                 s.p = p;
                 s.bypass = false;
             }
+        }
+        let picked = s.p != old;
+        drop(s);
+        if picked {
+            *ai.lock().unwrap() = None; // an AI voice would keep playing over the voice you just picked
         }
         ctx.request_repaint();
     }));
@@ -1593,11 +1606,18 @@ impl App {
                             self.output = i;
                             self.monitor_on = true;
                         }
-                        note(ui, "Virtual cable found. Click above, then pick \"CABLE Output\" as your mic in Discord or your game.");
+                        note(ui, "Virtual cable found. Click above and leave Discord and games on their \"Default\" mic.");
                     }
                     (Some(_), _) => {
-                        icon_label(ui, Icon::Check, "Sending to the virtual cable.", LIVE);
-                        note(ui, "In Discord / your game: Settings → Voice → Input device → \"CABLE Output\".");
+                        let on = self.engine.as_ref().is_some_and(|e| e.default_mic.is_some());
+                        icon_label(ui, Icon::Check, if on { "Your changed voice is the Windows default mic right now." } else { "Sending to the virtual cable." }, LIVE);
+                        ui.add_enabled_ui(!live, |ui| toggle(ui, &mut self.as_mic, "Work as my normal mic")).inner.on_hover_text("While the voice is on, Windows' default mic is the changed voice. Your real mic comes back when you stop or close the app.");
+                        note(ui, if self.as_mic {
+                            "Leave the input device on \"Default\" in Discord and games: nothing to change. Start the voice before the game."
+                        } else {
+                            "In Discord / your game: Settings → Voice → Input device → \"CABLE Output\"."
+                        });
+                        note(ui, "Discord's own noise suppression (Krisp) can chew up changed voices: turn it off there, this app has its own.");
                     }
                     (None, Cable::Finished(Ok(()))) => {
                         icon_label(ui, Icon::Check, "Virtual cable installed. Press reload. If it doesn't show up, restart your PC.", LIVE);
@@ -1669,6 +1689,15 @@ impl eframe::App for App {
         let live = self.engine.is_some();
         if live || self.autotune.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
+        }
+        if self.links.ai.lock().unwrap().is_none() {
+            self.ai_voice.clear(); // a hotkey switched to a normal voice
+        }
+        // Unplugged mic or PC back from sleep: reconnect, at most every 10 s.
+        let stalled = self.links.stats.lock().unwrap().last.is_some_and(|t| t.elapsed() > Duration::from_secs(2));
+        if live && stalled && self.live_since.elapsed() > Duration::from_secs(10) {
+            self.reload_devices();
+            self.restart();
         }
         // Edit a copy so the audio thread never waits on the UI.
         let orig = *self.links.shared.lock().unwrap();
@@ -1743,6 +1772,7 @@ impl eframe::App for App {
             ai_voice: self.ai_voice.clone(),
             ai_key: s.ai_key,
             ai_auto: s.ai_auto,
+            as_mic: self.as_mic,
         };
         eframe::set_value(storage, eframe::APP_KEY, &saved);
     }

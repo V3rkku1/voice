@@ -280,6 +280,7 @@ fn worker(dir: &Path, voice: &str, rx: Receiver<Msg>, out: &Mutex<VecDeque<f32>>
 
     let (mut down, mut up) = (Resample::new(), Resample::new());
     let mut seg = Vec::new();
+    let mut slowest = 0.0f32; // seconds a block takes to convert, slowly forgetting old peaks
     for (sr, key, samples) in rx {
         let sr = sr as usize;
         down.run(&samples, sr, SR, &mut pending);
@@ -293,7 +294,8 @@ fn worker(dir: &Path, voice: &str, rx: Receiver<Msg>, out: &Mutex<VecDeque<f32>>
             window.extend(pending.drain(..BLOCK));
             let t0 = Instant::now();
             // Silence in, silence out: models breathe and mumble on it, and it wastes the graphics card.
-            let audio = if window.iter().all(|x| x.abs() < QUIET) {
+            let quiet = window.iter().all(|x| x.abs() < QUIET);
+            let audio = if quiet {
                 vec![0.0; WINDOW * osr / SR]
             } else {
                 let (audio, rate) = m.convert(&window, key)?;
@@ -318,13 +320,22 @@ fn worker(dir: &Path, voice: &str, rx: Receiver<Msg>, out: &Mutex<VecDeque<f32>>
             tail.clear();
             tail.extend_from_slice(&audio[end..end + f]);
             let mut q = out.lock().unwrap();
+            let waiting = q.len();
             up.run(&seg, osr, sr, &mut *q);
+            if quiet {
+                // A hiccup leaves extra delay behind for good. Win it back in pauses, keeping enough queued for the next block.
+                let spare = waiting.saturating_sub(((slowest + 0.05) * sr as f32) as usize);
+                let silent = (q.len() - waiting).saturating_sub((FADE * sr as f32) as usize + 1);
+                let keep = q.len() - spare.min(silent);
+                q.truncate(keep);
+            }
             let max = (MAX_OUT * sr as f32) as usize;
             if q.len() > max {
                 let extra = q.len() - max;
                 q.drain(..extra);
             }
             drop(q);
+            slowest = t0.elapsed().as_secs_f32().max(slowest * 0.98);
             if t0.elapsed().as_secs_f32() < BLOCK as f32 / SR as f32 {
                 *status.lock().unwrap() = format!("AI voice running on {device}");
             }
@@ -442,13 +453,14 @@ mod tests {
         let live = start(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"), "test-voice");
         live.tx.send((48000, None, vec![0.0; 24000])).unwrap(); // the fake voice would answer with a non-zero level
         for _ in 0..200 {
-            if live.out.lock().unwrap().len() > 20000 {
+            if live.out.lock().unwrap().len() > 11520 {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let out = live.out.lock().unwrap();
-        assert!(out.len() > 20000 && out.iter().all(|&x| x == 0.0), "{} samples, {}", out.len(), live.status.lock().unwrap());
+        // second block shortened: nobody is listening, so its delay is won back
+        assert!((11521..20000).contains(&out.len()) && out.iter().all(|&x| x == 0.0), "{} samples, {}", out.len(), live.status.lock().unwrap());
     }
 
     #[test]
